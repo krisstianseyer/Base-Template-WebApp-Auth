@@ -1,0 +1,28 @@
+{
+  "name": "auth-template",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reusable base template: username auth, MFA, Stripe billing, referrals, isolated admin control plane.",
+  "license": "MIT",
+  "packageManager": "pnpm@11.9.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @auth-template/server dev",
+    "dev:client": "pnpm --filter @auth-template/client dev",
+    "dev:admin": "pnpm --filter @auth-template/admin-client dev",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "test:server": "pnpm --filter @auth-template/server test",
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "migrate": "pnpm --filter @auth-template/server migrate",
+    "migrate:generate": "pnpm --filter @auth-template/server migrate:generate",
+    "seed": "pnpm --filter @auth-template/server seed",
+    "cli": "pnpm --filter @auth-template/server cli"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3"
+  }
+}

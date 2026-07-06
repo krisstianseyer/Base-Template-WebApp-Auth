@@ -1,0 +1,26 @@
+import { describe, it, expect, beforeAll } from 'vitest';
+import { setTestEnv } from '../helpers/env';
+import { loadConfig } from '../../src/config';
+
+describe('config', () => {
+  beforeAll(() => setTestEnv());
+
+  it('loads and validates the test environment', () => {
+    const config = loadConfig();
+    expect(config.NODE_ENV).toBe('test');
+    expect(config.currency).toBe('usd');
+    expect(config.appOrigin.host).toBe('localhost:5173');
+    expect(config.adminOrigin.host).toBe('localhost:5174');
+  });
+
+  it('rejects a missing required secret', () => {
+    const env = { ...process.env };
+    delete (env as Record<string, string | undefined>).SESSION_SECRET_PUBLIC;
+    expect(() => loadConfig(env)).toThrow(/SESSION_SECRET_PUBLIC/);
+  });
+
+  it('rejects a malformed TOTP_ENC_KEY', () => {
+    const env = { ...process.env, TOTP_ENC_KEY: 'too-short' };
+    expect(() => loadConfig(env)).toThrow(/TOTP_ENC_KEY/);
+  });
+});

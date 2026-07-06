@@ -1,0 +1,70 @@
+import {
+  createHash,
+  randomBytes,
+  createCipheriv,
+  createDecipheriv,
+  timingSafeEqual,
+} from 'node:crypto';
+
+/** SHA-256 hex hash for opaque tokens/codes stored at rest. */
+export function hashToken(token: string): string {
+  return createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+/** URL-safe random token (default 32 bytes => 43 base64url chars). */
+export function generateToken(bytes = 32): string {
+  return randomBytes(bytes).toString('base64url');
+}
+
+/** Numeric OTP of `digits` length, uniform, zero-padded. */
+export function generateNumericCode(digits: number): string {
+  const max = 10 ** digits;
+  // Rejection sampling to avoid modulo bias.
+  let n: number;
+  do {
+    n = randomBytes(4).readUInt32BE(0);
+  } while (n >= Math.floor(0xffffffff / max) * max);
+  return (n % max).toString().padStart(digits, '0');
+}
+
+/** base58 code (no 0/O/I/l), unguessable, for referral codes. */
+const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+export function generateBase58(length = 10): string {
+  const bytes = randomBytes(length);
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += BASE58[bytes[i]! % BASE58.length];
+  }
+  return out;
+}
+
+/** Constant-time string comparison. */
+export function safeEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  if (ab.length !== bb.length) return false;
+  return timingSafeEqual(ab, bb);
+}
+
+// --- AES-256-GCM at-rest encryption (TOTP secrets) -----------------------
+// Format: base64( iv[12] | authTag[16] | ciphertext )
+
+export function encryptSecret(plaintext: string, keyBase64: string): string {
+  const key = Buffer.from(keyBase64, 'base64');
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, tag, ct]).toString('base64');
+}
+
+export function decryptSecret(payload: string, keyBase64: string): string {
+  const key = Buffer.from(keyBase64, 'base64');
+  const raw = Buffer.from(payload, 'base64');
+  const iv = raw.subarray(0, 12);
+  const tag = raw.subarray(12, 28);
+  const ct = raw.subarray(28);
+  const decipher = createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+}
