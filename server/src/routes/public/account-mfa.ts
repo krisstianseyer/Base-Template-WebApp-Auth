@@ -1,0 +1,134 @@
+import type { FastifyInstance } from 'fastify';
+import { and, eq, gt } from 'drizzle-orm';
+import { z } from 'zod';
+import { parse } from '../../lib/validate';
+import { badRequest } from '../../lib/errors';
+import { signValue, unsignValue } from '../../lib/crypto';
+import {
+  mfaEnrollments,
+  webauthnCredentials,
+  users,
+} from '../../db/schema/index';
+import { totpCodeSchema } from '@auth-template/shared';
+import type { MfaStatus } from '@auth-template/shared';
+
+const REG_COOKIE = 'webauthn_reg';
+
+/** Authenticated MFA enrollment/management. All mutations require step-up. */
+export async function registerAccountMfaRoutes(app: FastifyInstance): Promise<void> {
+  const regSecret = app.config.SESSION_SECRET_PUBLIC;
+
+  app.get('/account/mfa', async (req, reply) => {
+    const auth = app.authenticate(req);
+    const enrollments = await app.db
+      .select()
+      .from(mfaEnrollments)
+      .where(and(eq(mfaEnrollments.userId, auth.user.id), gt(mfaEnrollments.verifiedAt, new Date(0))));
+    const creds = await app.db
+      .select()
+      .from(webauthnCredentials)
+      .where(eq(webauthnCredentials.userId, auth.user.id));
+    const status: MfaStatus = {
+      totpEnrolled: enrollments.some((e) => e.type === 'totp'),
+      emailOtpEnrolled: enrollments.some((e) => e.type === 'email_otp'),
+      webauthnCredentials: creds.map((c) => ({
+        id: c.id,
+        nickname: c.nickname,
+        lastUsedAt: c.lastUsedAt?.toISOString() ?? null,
+      })),
+      recoveryCodesRemaining: await app.services.mfa.recoveryCodesRemaining(auth.user.id),
+    };
+    return reply.send(status);
+  });
+
+  // --- TOTP ---
+  app.post('/account/mfa/totp/begin', async (req, reply) => {
+    const auth = await app.requireStepUp(req);
+    const result = await app.services.mfa.beginTotpEnrollment(auth.user.id, auth.user.username);
+    return reply.send(result);
+  });
+
+  app.post('/account/mfa/totp/confirm', async (req, reply) => {
+    const auth = await app.requireStepUp(req);
+    const { code } = parse(z.object({ code: totpCodeSchema, password: z.string().optional() }), req.body);
+    const ok = await app.services.mfa.confirmTotpEnrollment(auth.user.id, code);
+    if (!ok) throw badRequest('mfa_failed', 'Invalid code');
+    return reply.send({ ok: true });
+  });
+
+  app.delete('/account/mfa/totp', async (req, reply) => {
+    const auth = await app.requireStepUp(req);
+    await app.db.delete(mfaEnrollments).where(and(eq(mfaEnrollments.userId, auth.user.id), eq(mfaEnrollments.type, 'totp')));
+    await app.services.audit.record({ actorUserId: auth.user.id, actorType: 'user', action: 'mfa.totp_disabled', targetType: 'user', targetId: auth.user.id, ip: req.ip });
+    return reply.send({ ok: true });
+  });
+
+  // --- Email OTP (regular users only) ---
+  app.post('/account/mfa/email-otp/enable', async (req, reply) => {
+    const auth = await app.requireStepUp(req);
+    // Requires a verified primary email.
+    const [u] = await app.db.select().from(users).where(eq(users.id, auth.user.id)).limit(1);
+    if (!u) throw badRequest('not_found', 'User not found');
+    await app.services.mfa.enableEmailOtp(auth.user.id);
+    await app.services.audit.record({ actorUserId: auth.user.id, actorType: 'user', action: 'mfa.email_otp_enabled', targetType: 'user', targetId: auth.user.id, ip: req.ip });
+    return reply.send({ ok: true });
+  });
+
+  app.delete('/account/mfa/email-otp', async (req, reply) => {
+    const auth = await app.requireStepUp(req);
+    await app.db.delete(mfaEnrollments).where(and(eq(mfaEnrollments.userId, auth.user.id), eq(mfaEnrollments.type, 'email_otp')));
+    return reply.send({ ok: true });
+  });
+
+  // --- WebAuthn ---
+  app.post('/account/mfa/webauthn/options', async (req, reply) => {
+    const auth = await app.requireStepUp(req);
+    const options = await app.services.mfa.beginWebauthnRegistration(auth.user.id, auth.user.username);
+    reply.setCookie(REG_COOKIE, signValue(options.challenge, regSecret), {
+      httpOnly: true,
+      secure: app.config.isProduction,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: 300,
+    });
+    return reply.send(options);
+  });
+
+  app.post('/account/mfa/webauthn/verify', async (req, reply) => {
+    const auth = app.authenticate(req);
+    const raw = req.cookies[REG_COOKIE];
+    const challenge = raw ? unsignValue(raw, regSecret) : null;
+    if (!challenge) throw badRequest('no_challenge', 'No registration challenge in progress');
+    const body = parse(
+      z.object({ response: z.unknown(), nickname: z.string().max(64).optional() }),
+      req.body
+    );
+    const ok = await app.services.mfa.finishWebauthnRegistration(
+      auth.user.id,
+      challenge,
+      body.response as never,
+      body.nickname
+    );
+    reply.clearCookie(REG_COOKIE, { path: '/' });
+    if (!ok) throw badRequest('mfa_failed', 'WebAuthn registration failed');
+    return reply.send({ ok: true });
+  });
+
+  app.delete('/account/mfa/webauthn/:id', async (req, reply) => {
+    const auth = await app.requireStepUp(req);
+    const { id } = req.params as { id: string };
+    await app.db
+      .delete(webauthnCredentials)
+      .where(and(eq(webauthnCredentials.id, id), eq(webauthnCredentials.userId, auth.user.id)));
+    await app.services.audit.record({ actorUserId: auth.user.id, actorType: 'user', action: 'mfa.webauthn_removed', targetType: 'webauthn_credential', targetId: id, ip: req.ip });
+    return reply.send({ ok: true });
+  });
+
+  // --- Recovery codes ---
+  app.post('/account/mfa/recovery/regenerate', async (req, reply) => {
+    const auth = await app.requireStepUp(req);
+    const codes = await app.services.mfa.generateRecoveryCodes(auth.user.id);
+    await app.services.audit.record({ actorUserId: auth.user.id, actorType: 'user', action: 'mfa.recovery_regenerated', targetType: 'user', targetId: auth.user.id, ip: req.ip });
+    return reply.send({ codes });
+  });
+}

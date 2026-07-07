@@ -1,24 +1,45 @@
 import type { FastifyBaseLogger } from 'fastify';
+import type { Transporter } from 'nodemailer';
 import type { AppConfig } from '../config';
 import type { Database } from '../db/client';
 import { createAuditService } from './audit.service';
+import { createSettingsService } from './settings.service';
+import { createSessionService } from './session.service';
+import { createEmailService } from './email.service';
+import { createAuthService } from './auth.service';
+import { createMfaService } from './mfa.service';
 
 export interface ServiceContext {
   db: Database;
   config: AppConfig;
   log: FastifyBaseLogger;
+  /** Test hook: inject a capturing SMTP transport. */
+  emailTransport?: Transporter;
 }
 
 /**
  * Central service container. Every piece of business logic lives here and is
  * shared by HTTP routes AND the admin CLI so the two can never diverge.
- * Services are added phase-by-phase.
  */
 export function buildServices(ctx: ServiceContext) {
-  const audit = createAuditService(ctx.db);
+  const { db, config, log } = ctx;
+
+  const audit = createAuditService(db);
+  const settings = createSettingsService(db);
+  const session = createSessionService(db);
+  const email = createEmailService({ config, log, transport: ctx.emailTransport });
+  const mfa = createMfaService({ db, config, email, audit });
+  const auth = createAuthService({ db, config, email, audit, session, settings });
+  // Bridge: login uses real enrollment state without a construction-time cycle.
+  auth.enrolledMfaMethods = mfa.enrolledMethods;
 
   return {
     audit,
+    settings,
+    session,
+    email,
+    mfa,
+    auth,
   };
 }
 

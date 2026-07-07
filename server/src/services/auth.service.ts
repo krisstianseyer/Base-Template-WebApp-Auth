@@ -1,0 +1,370 @@
+import { and, eq, gt, sql } from 'drizzle-orm';
+import type { Database } from '../db/client';
+import type { AppConfig } from '../config';
+import {
+  users,
+  userEmails,
+  usernameHistory,
+  emailVerificationTokens,
+  passwordResetTokens,
+  passwordResetThrottle,
+} from '../db/schema/index';
+import { generateToken, hashToken } from '../lib/crypto';
+import { hashPassword, verifyPassword, verifyDummy } from '../lib/password';
+import { LIFETIMES } from '../lib/durations';
+import { AppError, GENERIC_AUTH_ERROR, badRequest, conflict } from '../lib/errors';
+import type { EmailService } from './email.service';
+import type { AuditService } from './audit.service';
+import type { SessionService } from './session.service';
+import type { SettingsService } from './settings.service';
+
+export interface AuthDeps {
+  db: Database;
+  config: AppConfig;
+  email: EmailService;
+  audit: AuditService;
+  session: SessionService;
+  settings: SettingsService;
+}
+
+export type LoginResult =
+  | { status: 'ok'; userId: string }
+  | { status: 'mfa_required'; userId: string; methods: ('totp' | 'webauthn' | 'email_otp')[] };
+
+export interface RegisterInput {
+  username: string;
+  email: string;
+  password: string;
+  ip?: string | null;
+  referralCode?: string;
+}
+
+export function createAuthService(deps: AuthDeps) {
+  const { db, config, email, audit, session, settings } = deps;
+
+  /** True if the username is live or within an active reservation window. */
+  async function isUsernameUnavailable(username: string): Promise<boolean> {
+    const live = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.username, username), sql`${users.status} <> 'deleted'`))
+      .limit(1);
+    if (live.length) return true;
+    const reserved = await db
+      .select({ id: usernameHistory.id })
+      .from(usernameHistory)
+      .where(and(eq(usernameHistory.oldUsername, username), gt(usernameHistory.reservedUntil, new Date())))
+      .limit(1);
+    return reserved.length > 0;
+  }
+
+  async function issueEmailVerification(userEmailId: string, to: string, username: string) {
+    const token = generateToken(32);
+    await db.insert(emailVerificationTokens).values({
+      userEmailId,
+      tokenHash: hashToken(token),
+      expiresAt: new Date(Date.now() + LIFETIMES.emailVerification),
+    });
+    const url = `${config.APP_URL}/verify-email?token=${token}`;
+    await email.send(to, 'verification', { username, url });
+    return token;
+  }
+
+  return {
+    isUsernameUnavailable,
+    issueEmailVerification,
+
+    async register(input: RegisterInput): Promise<{ userId: string }> {
+      const emailNorm = input.email.toLowerCase();
+
+      // Generic failure for both "username taken/reserved" and "email verified
+      // elsewhere" to avoid account enumeration.
+      const genericFail = () =>
+        conflict('registration_failed', 'Could not complete registration with those details');
+
+      if (await isUsernameUnavailable(input.username)) throw genericFail();
+
+      const verifiedElsewhere = await db
+        .select({ id: userEmails.id })
+        .from(userEmails)
+        .where(and(eq(userEmails.email, emailNorm), eq(userEmails.isVerified, true)))
+        .limit(1);
+      if (verifiedElsewhere.length) throw genericFail();
+
+      const passwordHash = await hashPassword(input.password);
+
+      let created: { uid: string; emailId: string };
+      try {
+        created = await db.transaction(async (tx) => {
+          const [u] = await tx
+            .insert(users)
+            .values({ username: input.username, passwordHash, role: 'user', status: 'active' })
+            .returning({ id: users.id });
+          const [ue] = await tx
+            .insert(userEmails)
+            .values({ userId: u!.id, email: emailNorm, isPrimary: true, isVerified: false })
+            .returning({ id: userEmails.id });
+          return { uid: u!.id, emailId: ue!.id };
+        });
+      } catch {
+        // Unique violation (race on username) -> same generic failure.
+        throw genericFail();
+      }
+
+      await issueEmailVerification(created.emailId, emailNorm, input.username);
+      await audit.record({
+        actorUserId: created.uid,
+        actorType: 'user',
+        action: 'user.register',
+        targetType: 'user',
+        targetId: created.uid,
+        ip: input.ip ?? null,
+        metadata: { referralCode: input.referralCode ?? null },
+      });
+      return { userId: created.uid };
+    },
+
+    async verifyEmail(token: string): Promise<{ userId: string }> {
+      const row = await db
+        .select()
+        .from(emailVerificationTokens)
+        .where(eq(emailVerificationTokens.tokenHash, hashToken(token)))
+        .limit(1);
+      const vt = row[0];
+      if (!vt || vt.usedAt || vt.expiresAt.getTime() <= Date.now()) {
+        throw badRequest('invalid_token', 'This verification link is invalid or has expired');
+      }
+      const result = await db.transaction(async (tx) => {
+        await tx
+          .update(emailVerificationTokens)
+          .set({ usedAt: new Date() })
+          .where(eq(emailVerificationTokens.id, vt.id));
+        const [ue] = await tx
+          .update(userEmails)
+          .set({ isVerified: true, verifiedAt: new Date() })
+          .where(eq(userEmails.id, vt.userEmailId))
+          .returning({ userId: userEmails.userId, email: userEmails.email });
+        return ue!;
+      });
+      await audit.record({
+        actorUserId: result.userId,
+        actorType: 'user',
+        action: 'email.verified',
+        targetType: 'user_email',
+        targetId: vt.userEmailId,
+      });
+      const [u] = await db
+        .select({ username: users.username })
+        .from(users)
+        .where(eq(users.id, result.userId))
+        .limit(1);
+      if (u) await email.send(result.email, 'welcome', { username: u.username });
+      return { userId: result.userId };
+    },
+
+    /** Password step of login. Enforces lockout + timing-equalized verify. */
+    async login(input: {
+      username: string;
+      password: string;
+      ip?: string | null;
+    }): Promise<LoginResult> {
+      const threshold = await settings.get('lockout_threshold');
+      const lockMinutes = await settings.get('lockout_duration_minutes');
+
+      const [user] = await db
+        .select()
+        .from(users)
+        .where(and(eq(users.username, input.username), sql`${users.status} <> 'deleted'`))
+        .limit(1);
+
+      if (!user || !user.passwordHash) {
+        await verifyDummy(input.password);
+        throw new AppError(401, 'invalid_credentials', GENERIC_AUTH_ERROR);
+      }
+
+      if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
+        throw new AppError(401, 'invalid_credentials', GENERIC_AUTH_ERROR);
+      }
+      if (user.status === 'disabled') {
+        await verifyPassword(user.passwordHash, input.password);
+        throw new AppError(403, 'account_disabled', 'This account has been disabled');
+      }
+
+      const ok = await verifyPassword(user.passwordHash, input.password);
+      if (!ok) {
+        const nextCount = user.failedLoginCount + 1;
+        const locked = nextCount >= threshold;
+        await db
+          .update(users)
+          .set({
+            failedLoginCount: locked ? 0 : nextCount,
+            lockedUntil: locked ? new Date(Date.now() + lockMinutes * 60_000) : user.lockedUntil,
+          })
+          .where(eq(users.id, user.id));
+        await audit.record({
+          actorUserId: user.id,
+          actorType: 'user',
+          action: locked ? 'auth.lockout' : 'auth.login_failed',
+          targetType: 'user',
+          targetId: user.id,
+          ip: input.ip ?? null,
+        });
+        throw new AppError(401, 'invalid_credentials', GENERIC_AUTH_ERROR);
+      }
+
+      // Success: clear counters.
+      await db
+        .update(users)
+        .set({ failedLoginCount: 0, lockedUntil: null })
+        .where(eq(users.id, user.id));
+
+      const methods = await this.enrolledMfaMethods(user.id);
+      if (methods.length > 0) {
+        return { status: 'mfa_required', userId: user.id, methods };
+      }
+      await audit.record({
+        actorUserId: user.id,
+        actorType: 'user',
+        action: 'auth.login',
+        targetType: 'user',
+        targetId: user.id,
+        ip: input.ip ?? null,
+      });
+      return { status: 'ok', userId: user.id };
+    },
+
+    /** Overridden with the real implementation once MFA service is wired. */
+    async enrolledMfaMethods(_userId: string): Promise<('totp' | 'webauthn' | 'email_otp')[]> {
+      return [];
+    },
+
+    async requestPasswordReset(input: {
+      identifier: string;
+      sendToBackups?: boolean;
+      ip?: string | null;
+    }): Promise<void> {
+      // Always identical externally. Resolve by username OR any email.
+      const id = input.identifier.trim().toLowerCase();
+      const byUsername = await db
+        .select()
+        .from(users)
+        .where(and(eq(users.username, id), sql`${users.status} = 'active'`))
+        .limit(1);
+      let user = byUsername[0];
+      if (!user) {
+        const byEmail = await db
+          .select({ user: users })
+          .from(userEmails)
+          .innerJoin(users, eq(userEmails.userId, users.id))
+          .where(and(eq(userEmails.email, id), eq(userEmails.isVerified, true), sql`${users.status} = 'active'`))
+          .limit(1);
+        user = byEmail[0]?.user;
+      }
+      if (!user) return; // silent
+
+      // 3/hr throttle.
+      const perHour = await settings.get('password_reset_per_hour');
+      const now = new Date();
+      const [throttle] = await db
+        .select()
+        .from(passwordResetThrottle)
+        .where(eq(passwordResetThrottle.userId, user.id))
+        .limit(1);
+      if (throttle) {
+        const windowFresh = throttle.windowStart.getTime() + 60 * 60_000 > now.getTime();
+        if (windowFresh) {
+          if (throttle.count >= perHour) return; // silently cap
+          await db
+            .update(passwordResetThrottle)
+            .set({ count: throttle.count + 1 })
+            .where(eq(passwordResetThrottle.userId, user.id));
+        } else {
+          await db
+            .update(passwordResetThrottle)
+            .set({ windowStart: now, count: 1 })
+            .where(eq(passwordResetThrottle.userId, user.id));
+        }
+      } else {
+        await db.insert(passwordResetThrottle).values({ userId: user.id, windowStart: now, count: 1 });
+      }
+
+      // Choose recipients: primary, or all verified backups when requested.
+      const emails = await db
+        .select()
+        .from(userEmails)
+        .where(and(eq(userEmails.userId, user.id), eq(userEmails.isVerified, true)));
+      const primary = emails.find((e) => e.isPrimary);
+      const recipients = input.sendToBackups ? emails : primary ? [primary] : [];
+
+      for (const rec of recipients) {
+        const token = generateToken(32);
+        await db.insert(passwordResetTokens).values({
+          userId: user.id,
+          sentToEmailId: rec.id,
+          tokenHash: hashToken(token),
+          expiresAt: new Date(Date.now() + LIFETIMES.passwordReset),
+        });
+        const url = `${config.APP_URL}/reset-password?token=${token}`;
+        await email.send(rec.email, 'password-reset', { username: user.username, url });
+      }
+      await audit.record({
+        actorUserId: user.id,
+        actorType: 'user',
+        action: 'auth.password_reset_requested',
+        targetType: 'user',
+        targetId: user.id,
+        ip: input.ip ?? null,
+      });
+    },
+
+    async resetPassword(input: { token: string; password: string }): Promise<void> {
+      const [row] = await db
+        .select()
+        .from(passwordResetTokens)
+        .where(eq(passwordResetTokens.tokenHash, hashToken(input.token)))
+        .limit(1);
+      if (!row || row.usedAt || row.expiresAt.getTime() <= Date.now()) {
+        throw badRequest('invalid_token', 'This reset link is invalid or has expired');
+      }
+      const passwordHash = await hashPassword(input.password);
+      await db.transaction(async (tx) => {
+        await tx
+          .update(passwordResetTokens)
+          .set({ usedAt: new Date() })
+          .where(eq(passwordResetTokens.id, row.id));
+        // Invalidate all other outstanding reset tokens for this user.
+        await tx
+          .update(passwordResetTokens)
+          .set({ usedAt: new Date() })
+          .where(and(eq(passwordResetTokens.userId, row.userId), sql`${passwordResetTokens.usedAt} is null`));
+        await tx.update(users).set({ passwordHash, mustChangePassword: false }).where(eq(users.id, row.userId));
+      });
+      // Revoke all sessions (log-out-everywhere).
+      await session.revokeAll(row.userId);
+      const [u] = await db
+        .select({ username: users.username })
+        .from(users)
+        .where(eq(users.id, row.userId))
+        .limit(1);
+      const primary = await db
+        .select({ email: userEmails.email })
+        .from(userEmails)
+        .where(and(eq(userEmails.userId, row.userId), eq(userEmails.isPrimary, true)))
+        .limit(1);
+      if (u && primary[0]) await email.send(primary[0].email, 'password-changed', { username: u.username });
+      await audit.record({
+        actorUserId: row.userId,
+        actorType: 'user',
+        action: 'auth.password_reset',
+        targetType: 'user',
+        targetId: row.userId,
+      });
+    },
+
+    async logoutEverywhere(userId: string, exceptSessionId?: string): Promise<number> {
+      return session.revokeAll(userId, { exceptId: exceptSessionId });
+    },
+  };
+}
+
+export type AuthService = ReturnType<typeof createAuthService>;

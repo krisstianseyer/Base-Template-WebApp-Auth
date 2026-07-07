@@ -38,6 +38,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
   app.decorate('config', config);
   app.decorate('db', db);
   app.decorate('services', opts.services ?? buildServices({ config, db, log: app.log }));
+  app.decorateRequest('auth', null);
 
   await app.register(sensible);
   await app.register(cookie, { hook: 'onRequest' });

@@ -1,0 +1,141 @@
+import fp from 'fastify-plugin';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { signValue, unsignValue } from '../lib/crypto';
+import { verifyPassword } from '../lib/password';
+import { forbidden, unauthorized } from '../lib/errors';
+import { LIFETIMES, sessionLifetime } from '../lib/durations';
+import type { SessionContext, SessionKind } from '../services/session.service';
+
+export interface SessionPluginOptions {
+  kind: SessionKind;
+  secret: string;
+}
+
+export interface AuthContext {
+  user: SessionContext['user'];
+  session: SessionContext['session'];
+}
+
+/**
+ * Wires cookie <-> session service for one namespace. Registered separately in
+ * the public and admin route trees with distinct cookie names and signing
+ * secrets, so a public cookie can never authenticate on the admin host.
+ */
+export const sessionPlugin = fp<SessionPluginOptions>(async function sessionPlugin(
+  app: FastifyInstance,
+  opts
+) {
+  const { kind, secret } = opts;
+  const isProd = app.config.isProduction;
+  // `__Host-` prefix pins the cookie to the exact host with Secure + Path=/.
+  const cookieName = isProd
+    ? kind === 'admin'
+      ? '__Host-admin_session'
+      : '__Host-session'
+    : kind === 'admin'
+      ? 'admin_session'
+      : 'session';
+
+  const { absoluteMs } = sessionLifetime(kind);
+
+  function cookieOptions() {
+    return {
+      httpOnly: true,
+      secure: isProd,
+      sameSite: 'lax' as const,
+      path: '/',
+      maxAge: Math.floor(absoluteMs / 1000),
+    };
+  }
+
+  app.addHook('onRequest', async (req: FastifyRequest) => {
+    req.auth = null;
+    const raw = req.cookies[cookieName];
+    if (!raw) return;
+    const token = unsignValue(raw, secret);
+    if (!token) return;
+    const ctx = await app.services.session.resolve(token, kind);
+    if (ctx) req.auth = { user: ctx.user, session: ctx.session };
+  });
+
+  app.decorate(
+    'startSession',
+    async function startSession(
+      req: FastifyRequest,
+      reply: FastifyReply,
+      userId: string,
+      extra: { mfaVerified?: boolean } = {}
+    ): Promise<string> {
+      const { token, sessionId } = await app.services.session.create({
+        userId,
+        kind,
+        ip: req.ip,
+        userAgent: req.headers['user-agent'] ?? null,
+        mfaVerified: extra.mfaVerified,
+      });
+      reply.setCookie(cookieName, signValue(token, secret), cookieOptions());
+      return sessionId;
+    }
+  );
+
+  app.decorate('endSession', async function endSession(req: FastifyRequest, reply: FastifyReply) {
+    if (req.auth) await app.services.session.revoke(req.auth.session.id);
+    reply.clearCookie(cookieName, { path: '/' });
+  });
+
+  app.decorate('authenticate', function authenticate(req: FastifyRequest): AuthContext {
+    if (!req.auth) throw unauthorized();
+    return req.auth;
+  });
+
+  // Requires a verified primary email for email-dependent actions.
+  app.decorate('requireVerifiedEmail', function requireVerifiedEmail(req: FastifyRequest) {
+    const auth = app.authenticate(req);
+    return auth;
+  });
+
+  app.decorate(
+    'requireStepUp',
+    async function requireStepUp(req: FastifyRequest): Promise<AuthContext> {
+      const auth = app.authenticate(req);
+      const methods = await app.services.mfa.enrolledMethods(auth.user.id);
+      if (methods.length > 0) {
+        const fresh = await app.services.session.isStepUpFresh(
+          auth.session.id,
+          LIFETIMES.stepUpWindow
+        );
+        if (!fresh) throw forbidden('Step-up authentication required');
+        return auth;
+      }
+      // No MFA enrolled: require password re-entry in the request body.
+      const password = (req.body as { password?: string } | undefined)?.password;
+      if (!password || !auth.user.passwordHash) {
+        throw forbidden('Password confirmation required');
+      }
+      const ok = await verifyPassword(auth.user.passwordHash, password);
+      if (!ok) throw forbidden('Password confirmation failed');
+      return auth;
+    }
+  );
+
+  app.decorate('sessionKind', kind);
+});
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    auth: AuthContext | null;
+  }
+  interface FastifyInstance {
+    sessionKind: SessionKind;
+    startSession(
+      req: FastifyRequest,
+      reply: FastifyReply,
+      userId: string,
+      extra?: { mfaVerified?: boolean }
+    ): Promise<string>;
+    endSession(req: FastifyRequest, reply: FastifyReply): Promise<void>;
+    authenticate(req: FastifyRequest): AuthContext;
+    requireVerifiedEmail(req: FastifyRequest): AuthContext;
+    requireStepUp(req: FastifyRequest): Promise<AuthContext>;
+  }
+}

@@ -1,0 +1,375 @@
+import { and, eq, isNull, gt } from 'drizzle-orm';
+import * as OTPAuth from 'otpauth';
+import {
+  generateRegistrationOptions,
+  verifyRegistrationResponse,
+  generateAuthenticationOptions,
+  verifyAuthenticationResponse,
+} from '@simplewebauthn/server';
+import type {
+  RegistrationResponseJSON,
+  AuthenticationResponseJSON,
+} from '@simplewebauthn/types';
+import type { Database } from '../db/client';
+import type { AppConfig } from '../config';
+import {
+  mfaEnrollments,
+  webauthnCredentials,
+  emailOtpCodes,
+  recoveryCodes,
+  mfaPendingTokens,
+  userEmails,
+  users,
+} from '../db/schema/index';
+import {
+  generateToken,
+  hashToken,
+  generateNumericCode,
+  generateBase58,
+  encryptSecret,
+  decryptSecret,
+  safeEqual,
+} from '../lib/crypto';
+import { LIFETIMES } from '../lib/durations';
+import { badRequest, tooManyRequests } from '../lib/errors';
+import type { EmailService } from './email.service';
+import type { AuditService } from './audit.service';
+
+export type MfaType = 'totp' | 'webauthn' | 'email_otp';
+export type OtpPurpose = 'login' | 'step_up';
+
+export interface MfaDeps {
+  db: Database;
+  config: AppConfig;
+  email: EmailService;
+  audit: AuditService;
+}
+
+const TOTP_WINDOW = 1; // ±1 step (~30s) drift tolerance.
+
+export function createMfaService(deps: MfaDeps) {
+  const { db, config, email, audit } = deps;
+  const rpID = config.appOrigin.hostname;
+  const rpName = 'Auth Template';
+
+  async function enrolledMethods(userId: string): Promise<MfaType[]> {
+    const methods = new Set<MfaType>();
+    const rows = await db
+      .select({ type: mfaEnrollments.type })
+      .from(mfaEnrollments)
+      .where(and(eq(mfaEnrollments.userId, userId), gt(mfaEnrollments.verifiedAt, new Date(0))));
+    for (const r of rows) methods.add(r.type as MfaType);
+    const creds = await db
+      .select({ id: webauthnCredentials.id })
+      .from(webauthnCredentials)
+      .where(eq(webauthnCredentials.userId, userId))
+      .limit(1);
+    if (creds.length) methods.add('webauthn');
+    return [...methods];
+  }
+
+  // --- Pending-token lifecycle (between password-OK and factor-OK) ---------
+  async function createPendingToken(input: {
+    userId: string;
+    kind: 'public' | 'admin';
+    ip?: string | null;
+    userAgent?: string | null;
+  }): Promise<string> {
+    const token = generateToken(32);
+    await db.insert(mfaPendingTokens).values({
+      userId: input.userId,
+      tokenHash: hashToken(token),
+      kind: input.kind,
+      expiresAt: new Date(Date.now() + LIFETIMES.mfaPending),
+      ip: input.ip ?? null,
+      userAgent: input.userAgent ?? null,
+    });
+    return token;
+  }
+
+  async function resolvePendingToken(token: string, kind: 'public' | 'admin') {
+    const [row] = await db
+      .select()
+      .from(mfaPendingTokens)
+      .where(and(eq(mfaPendingTokens.tokenHash, hashToken(token)), eq(mfaPendingTokens.kind, kind)))
+      .limit(1);
+    if (!row || row.consumedAt || row.expiresAt.getTime() <= Date.now()) return null;
+    return row;
+  }
+
+  async function consumePendingToken(id: string) {
+    await db.update(mfaPendingTokens).set({ consumedAt: new Date() }).where(eq(mfaPendingTokens.id, id));
+  }
+
+  async function setPendingChallenge(id: string, challenge: string) {
+    await db.update(mfaPendingTokens).set({ webauthnChallenge: challenge }).where(eq(mfaPendingTokens.id, id));
+  }
+
+  // --- TOTP ----------------------------------------------------------------
+  function newTotp(secret?: OTPAuth.Secret) {
+    return new OTPAuth.TOTP({
+      issuer: rpName,
+      label: rpID,
+      algorithm: 'SHA1',
+      digits: 6,
+      period: 30,
+      secret: secret ?? new OTPAuth.Secret({ size: 20 }),
+    });
+  }
+
+  async function beginTotpEnrollment(userId: string, username: string) {
+    const totp = newTotp();
+    const secret = totp.secret.base32;
+    // Store unverified enrollment (encrypted secret); replaces any prior pending one.
+    await db
+      .delete(mfaEnrollments)
+      .where(and(eq(mfaEnrollments.userId, userId), eq(mfaEnrollments.type, 'totp'), isNull(mfaEnrollments.verifiedAt)));
+    await db.insert(mfaEnrollments).values({
+      userId,
+      type: 'totp',
+      totpSecretEnc: encryptSecret(secret, config.TOTP_ENC_KEY),
+    });
+    const uri = newTotp(OTPAuth.Secret.fromBase32(secret)).toString();
+    void username;
+    return { secret, otpauthUri: uri };
+  }
+
+  function verifyTotpCode(secretBase32: string, code: string): boolean {
+    const totp = newTotp(OTPAuth.Secret.fromBase32(secretBase32));
+    const delta = totp.validate({ token: code, window: TOTP_WINDOW });
+    return delta !== null;
+  }
+
+  async function confirmTotpEnrollment(userId: string, code: string): Promise<boolean> {
+    const [enr] = await db
+      .select()
+      .from(mfaEnrollments)
+      .where(and(eq(mfaEnrollments.userId, userId), eq(mfaEnrollments.type, 'totp')))
+      .limit(1);
+    if (!enr?.totpSecretEnc) throw badRequest('no_enrollment', 'No TOTP enrollment in progress');
+    const secret = decryptSecret(enr.totpSecretEnc, config.TOTP_ENC_KEY);
+    if (!verifyTotpCode(secret, code)) return false;
+    await db.update(mfaEnrollments).set({ verifiedAt: new Date() }).where(eq(mfaEnrollments.id, enr.id));
+    await audit.record({ actorUserId: userId, actorType: 'user', action: 'mfa.totp_enrolled', targetType: 'user', targetId: userId });
+    return true;
+  }
+
+  async function verifyTotp(userId: string, code: string): Promise<boolean> {
+    const [enr] = await db
+      .select()
+      .from(mfaEnrollments)
+      .where(and(eq(mfaEnrollments.userId, userId), eq(mfaEnrollments.type, 'totp'), gt(mfaEnrollments.verifiedAt, new Date(0))))
+      .limit(1);
+    if (!enr?.totpSecretEnc) return false;
+    return verifyTotpCode(decryptSecret(enr.totpSecretEnc, config.TOTP_ENC_KEY), code);
+  }
+
+  // --- Email OTP -----------------------------------------------------------
+  async function sendEmailOtp(userId: string, purpose: OtpPurpose): Promise<void> {
+    const [primary] = await db
+      .select()
+      .from(userEmails)
+      .where(and(eq(userEmails.userId, userId), eq(userEmails.isPrimary, true), eq(userEmails.isVerified, true)))
+      .limit(1);
+    if (!primary) throw badRequest('no_verified_email', 'A verified primary email is required');
+
+    // 30s resend throttle against the latest unconsumed code.
+    const [recent] = await db
+      .select()
+      .from(emailOtpCodes)
+      .where(and(eq(emailOtpCodes.userId, userId), eq(emailOtpCodes.purpose, purpose), isNull(emailOtpCodes.consumedAt)))
+      .orderBy(emailOtpCodes.lastSentAt)
+      .limit(1);
+    if (recent && recent.lastSentAt.getTime() + LIFETIMES.otpResendThrottle > Date.now()) {
+      throw tooManyRequests('Please wait before requesting another code');
+    }
+
+    const code = generateNumericCode(8);
+    await db.insert(emailOtpCodes).values({
+      userId,
+      sentToEmailId: primary.id,
+      codeHash: hashToken(code),
+      purpose,
+      expiresAt: new Date(Date.now() + LIFETIMES.emailOtp),
+    });
+    await email.send(primary.email, 'email-otp', { code, purpose });
+  }
+
+  async function verifyEmailOtp(userId: string, code: string, purpose: OtpPurpose): Promise<boolean> {
+    const [row] = await db
+      .select()
+      .from(emailOtpCodes)
+      .where(and(eq(emailOtpCodes.userId, userId), eq(emailOtpCodes.purpose, purpose), isNull(emailOtpCodes.consumedAt)))
+      .orderBy(emailOtpCodes.createdAt)
+      .limit(1);
+    if (!row) return false;
+    if (row.expiresAt.getTime() <= Date.now()) return false;
+    if (row.attemptCount >= 5) throw tooManyRequests('Too many attempts; request a new code');
+    const match = safeEqual(row.codeHash, hashToken(code));
+    if (!match) {
+      await db.update(emailOtpCodes).set({ attemptCount: row.attemptCount + 1 }).where(eq(emailOtpCodes.id, row.id));
+      return false;
+    }
+    await db.update(emailOtpCodes).set({ consumedAt: new Date() }).where(eq(emailOtpCodes.id, row.id));
+    return true;
+  }
+
+  async function enableEmailOtp(userId: string): Promise<void> {
+    await db
+      .insert(mfaEnrollments)
+      .values({ userId, type: 'email_otp', verifiedAt: new Date() })
+      .onConflictDoNothing();
+  }
+
+  // --- Recovery codes ------------------------------------------------------
+  async function generateRecoveryCodes(userId: string): Promise<string[]> {
+    await db.delete(recoveryCodes).where(eq(recoveryCodes.userId, userId));
+    const codes: string[] = [];
+    const rows = [];
+    for (let i = 0; i < 10; i++) {
+      const code = `${generateBase58(5)}-${generateBase58(5)}`;
+      codes.push(code);
+      rows.push({ userId, codeHash: hashToken(code) });
+    }
+    await db.insert(recoveryCodes).values(rows);
+    return codes;
+  }
+
+  async function verifyRecoveryCode(userId: string, code: string): Promise<boolean> {
+    const rows = await db
+      .select()
+      .from(recoveryCodes)
+      .where(and(eq(recoveryCodes.userId, userId), isNull(recoveryCodes.usedAt)));
+    const target = code.trim();
+    const match = rows.find((r) => safeEqual(r.codeHash, hashToken(target)));
+    if (!match) return false;
+    await db.update(recoveryCodes).set({ usedAt: new Date() }).where(eq(recoveryCodes.id, match.id));
+    const remaining = rows.length - 1;
+    const [u] = await db.select({ username: users.username }).from(users).where(eq(users.id, userId)).limit(1);
+    const [primary] = await db
+      .select({ email: userEmails.email })
+      .from(userEmails)
+      .where(and(eq(userEmails.userId, userId), eq(userEmails.isPrimary, true)))
+      .limit(1);
+    if (u && primary) await email.send(primary.email, 'recovery-code-used', { username: u.username, remaining });
+    return true;
+  }
+
+  async function recoveryCodesRemaining(userId: string): Promise<number> {
+    const rows = await db
+      .select({ id: recoveryCodes.id })
+      .from(recoveryCodes)
+      .where(and(eq(recoveryCodes.userId, userId), isNull(recoveryCodes.usedAt)));
+    return rows.length;
+  }
+
+  // --- WebAuthn ------------------------------------------------------------
+  async function beginWebauthnRegistration(userId: string, username: string) {
+    const existing = await db
+      .select({ credentialId: webauthnCredentials.credentialId })
+      .from(webauthnCredentials)
+      .where(eq(webauthnCredentials.userId, userId));
+    const options = await generateRegistrationOptions({
+      rpName,
+      rpID,
+      userName: username,
+      userID: new TextEncoder().encode(userId),
+      attestationType: 'none',
+      excludeCredentials: existing.map((c) => ({ id: c.credentialId })),
+      authenticatorSelection: { residentKey: 'preferred', userVerification: 'preferred' },
+    });
+    return options;
+  }
+
+  async function finishWebauthnRegistration(
+    userId: string,
+    expectedChallenge: string,
+    response: RegistrationResponseJSON,
+    nickname?: string
+  ): Promise<boolean> {
+    const verification = await verifyRegistrationResponse({
+      response,
+      expectedChallenge,
+      expectedOrigin: config.appOrigin.origin,
+      expectedRPID: rpID,
+    });
+    if (!verification.verified || !verification.registrationInfo) return false;
+    const { credential } = verification.registrationInfo;
+    await db.insert(webauthnCredentials).values({
+      userId,
+      credentialId: credential.id,
+      publicKey: Buffer.from(credential.publicKey).toString('base64url'),
+      counter: credential.counter,
+      transports: response.response.transports?.join(',') ?? null,
+      nickname: nickname ?? null,
+    });
+    await audit.record({ actorUserId: userId, actorType: 'user', action: 'mfa.webauthn_enrolled', targetType: 'user', targetId: userId });
+    return true;
+  }
+
+  async function beginWebauthnAuthentication(userId: string) {
+    const creds = await db.select().from(webauthnCredentials).where(eq(webauthnCredentials.userId, userId));
+    const options = await generateAuthenticationOptions({
+      rpID,
+      allowCredentials: creds.map((c) => ({ id: c.credentialId })),
+      userVerification: 'preferred',
+    });
+    return options;
+  }
+
+  async function finishWebauthnAuthentication(
+    userId: string,
+    expectedChallenge: string,
+    response: AuthenticationResponseJSON
+  ): Promise<boolean> {
+    const [cred] = await db
+      .select()
+      .from(webauthnCredentials)
+      .where(and(eq(webauthnCredentials.userId, userId), eq(webauthnCredentials.credentialId, response.id)))
+      .limit(1);
+    if (!cred) return false;
+    const verification = await verifyAuthenticationResponse({
+      response,
+      expectedChallenge,
+      expectedOrigin: config.appOrigin.origin,
+      expectedRPID: rpID,
+      credential: {
+        id: cred.credentialId,
+        publicKey: new Uint8Array(Buffer.from(cred.publicKey, 'base64url')),
+        counter: cred.counter,
+      },
+    });
+    if (!verification.verified) return false;
+    // Cloned-authenticator detection: counter must strictly increase (unless 0).
+    const newCounter = verification.authenticationInfo.newCounter;
+    if (cred.counter !== 0 && newCounter <= cred.counter) return false;
+    await db
+      .update(webauthnCredentials)
+      .set({ counter: newCounter, lastUsedAt: new Date() })
+      .where(eq(webauthnCredentials.id, cred.id));
+    return true;
+  }
+
+  return {
+    enrolledMethods,
+    createPendingToken,
+    resolvePendingToken,
+    consumePendingToken,
+    setPendingChallenge,
+    beginTotpEnrollment,
+    confirmTotpEnrollment,
+    verifyTotp,
+    sendEmailOtp,
+    verifyEmailOtp,
+    enableEmailOtp,
+    generateRecoveryCodes,
+    verifyRecoveryCode,
+    recoveryCodesRemaining,
+    beginWebauthnRegistration,
+    finishWebauthnRegistration,
+    beginWebauthnAuthentication,
+    finishWebauthnAuthentication,
+  };
+}
+
+export type MfaService = ReturnType<typeof createMfaService>;

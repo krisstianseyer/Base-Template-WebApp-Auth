@@ -42,3 +42,4 @@ export const mfaPendingTokens = pgTable('mfa_pending_tokens', {
 });
 
 export type Session = typeof sessions.$inferSelect;
+export type MfaPendingToken = typeof mfaPendingTokens.$inferSelect;

@@ -1,9 +1,29 @@
 import type { FastifyInstance } from 'fastify';
+import { sessionPlugin } from '../../plugins/session';
+import { mfaChallengePlugin } from '../../plugins/mfa-challenge';
+import { turnstile } from '../../plugins/turnstile';
+import { csrf } from '../../plugins/csrf';
+import { rateLimitPlugin } from '../../plugins/rate-limit';
+import { registerAuthRoutes } from './auth';
+import { registerMfaChallengeRoutes } from './mfa';
+import { registerAccountMfaRoutes } from './account-mfa';
 
 /**
- * Public API route tree, mounted under `/api`. Sub-route groups are registered
- * here as each phase lands (auth, account, emails, mfa, billing, referrals).
+ * Public API route tree, mounted under `/api`. Session, CSRF, rate limits and
+ * Turnstile are scoped to this encapsulation so admin never inherits them.
  */
 export async function registerPublicRoutes(app: FastifyInstance): Promise<void> {
+  const secret = app.config.SESSION_SECRET_PUBLIC;
+
+  await app.register(rateLimitPlugin, { max: 300, timeWindow: 60_000 });
+  await app.register(csrf, { expectedOrigin: app.config.APP_URL });
+  await app.register(turnstile);
+  await app.register(sessionPlugin, { kind: 'public', secret });
+  await app.register(mfaChallengePlugin, { kind: 'public', secret });
+
   app.get('/health', async () => ({ status: 'ok', scope: 'public' }));
+
+  await registerAuthRoutes(app);
+  await registerMfaChallengeRoutes(app);
+  await registerAccountMfaRoutes(app);
 }
