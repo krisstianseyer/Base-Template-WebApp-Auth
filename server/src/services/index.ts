@@ -12,6 +12,7 @@ import { createUserService } from './user.service';
 import { createBillingService } from './billing.service';
 import { createReferralService } from './referral.service';
 import { createCreditService } from './credit.service';
+import { createAdminService } from './admin.service';
 import { createStripe, type Stripe } from '../lib/stripe';
 
 export interface ServiceContext {
@@ -44,6 +45,7 @@ export function buildServices(ctx: ServiceContext) {
   const billing = createBillingService({ db, config, stripe, email, audit });
   const referral = createReferralService({ db, config, email, audit });
   const credit = createCreditService({ db, config, stripe, email, audit, billing });
+  const admin = createAdminService({ db, config, stripe, audit, session, billing, referral, credit });
 
   // Bridges: keep referral/credit coupling out of construction cycles by wiring
   // the swappable hooks after every service exists.
@@ -62,6 +64,7 @@ export function buildServices(ctx: ServiceContext) {
     billing,
     referral,
     credit,
+    admin,
     stripe,
   };
 }
