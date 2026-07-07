@@ -8,6 +8,7 @@ import { createSessionService } from './session.service';
 import { createEmailService } from './email.service';
 import { createAuthService } from './auth.service';
 import { createMfaService } from './mfa.service';
+import { createUserService } from './user.service';
 
 export interface ServiceContext {
   db: Database;
@@ -32,6 +33,7 @@ export function buildServices(ctx: ServiceContext) {
   const auth = createAuthService({ db, config, email, audit, session, settings });
   // Bridge: login uses real enrollment state without a construction-time cycle.
   auth.enrolledMfaMethods = mfa.enrolledMethods;
+  const user = createUserService({ db, config, email, audit, session, settings, auth });
 
   return {
     audit,
@@ -40,6 +42,7 @@ export function buildServices(ctx: ServiceContext) {
     email,
     mfa,
     auth,
+    user,
   };
 }
 

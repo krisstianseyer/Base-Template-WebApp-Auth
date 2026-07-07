@@ -15,6 +15,10 @@ import { subscriptionReceiptEmail } from './templates/subscription-receipt';
 import { paymentFailedEmail } from './templates/payment-failed';
 import { subscriptionCancelledEmail } from './templates/subscription-cancelled';
 import { referralEarnedEmail } from './templates/referral-earned';
+import { primaryEmailChangedEmail } from './templates/primary-email-changed';
+import { accountDeletedEmail } from './templates/account-deleted';
+import { subscriptionWelcomeEmail } from './templates/subscription-welcome';
+import { creditAppliedEmail } from './templates/credit-applied';
 
 export interface RenderedEmail {
   subject: string;
@@ -36,6 +40,10 @@ export const TEMPLATES = {
   'payment-failed': paymentFailedEmail,
   'subscription-cancelled': subscriptionCancelledEmail,
   'referral-earned': referralEarnedEmail,
+  'primary-email-changed': primaryEmailChangedEmail,
+  'account-deleted': accountDeletedEmail,
+  'subscription-welcome': subscriptionWelcomeEmail,
+  'credit-applied': creditAppliedEmail,
 } as const;
 
 export type TemplateName = keyof typeof TEMPLATES;

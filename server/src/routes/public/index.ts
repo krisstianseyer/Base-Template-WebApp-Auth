@@ -7,6 +7,7 @@ import { rateLimitPlugin } from '../../plugins/rate-limit';
 import { registerAuthRoutes } from './auth';
 import { registerMfaChallengeRoutes } from './mfa';
 import { registerAccountMfaRoutes } from './account-mfa';
+import { registerAccountRoutes } from './account';
 
 /**
  * Public API route tree, mounted under `/api`. Session, CSRF, rate limits and
@@ -26,4 +27,5 @@ export async function registerPublicRoutes(app: FastifyInstance): Promise<void> 
   await registerAuthRoutes(app);
   await registerMfaChallengeRoutes(app);
   await registerAccountMfaRoutes(app);
+  await registerAccountRoutes(app);
 }

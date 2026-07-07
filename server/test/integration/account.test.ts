@@ -1,0 +1,126 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { userEmails } from '../../src/db/schema/index';
+import {
+  createTestApp,
+  resetDatabase,
+  closeTestApp,
+  isPostgresReachable,
+  type TestApp,
+} from '../helpers/app';
+import { headers, registerVerifyLogin } from '../helpers/flows';
+
+const dbUp = await isPostgresReachable();
+
+describe.skipIf(!dbUp)('account settings (needs Postgres: docker compose up -d)', () => {
+  let t: TestApp;
+  beforeAll(async () => {
+    t = await createTestApp();
+  });
+  afterAll(async () => {
+    await closeTestApp(t);
+  });
+  beforeEach(async () => {
+    await resetDatabase(t.db);
+  });
+
+  it('adds, lists, and blocks removal of the primary email', async () => {
+    const u = await registerVerifyLogin(t);
+    const add = await t.app.inject({
+      method: 'POST',
+      url: '/api/account/emails',
+      headers: headers(u.cookie),
+      payload: { email: 'backup@example.com' },
+    });
+    expect(add.statusCode).toBe(201);
+
+    const list = await t.app.inject({ method: 'GET', url: '/api/account/emails', headers: headers(u.cookie) });
+    expect(list.statusCode).toBe(200);
+    const emails = list.json().emails as { id: string; isPrimary: boolean }[];
+    expect(emails).toHaveLength(2);
+    const primary = emails.find((e) => e.isPrimary)!;
+
+    const del = await t.app.inject({
+      method: 'DELETE',
+      url: `/api/account/emails/${primary.id}`,
+      headers: headers(u.cookie),
+      payload: { password: u.password },
+    });
+    expect(del.statusCode).toBe(400);
+  });
+
+  it('rejects adding an email verified on another account (generic)', async () => {
+    const a = await registerVerifyLogin(t);
+    const b = await registerVerifyLogin(t);
+    const res = await t.app.inject({
+      method: 'POST',
+      url: '/api/account/emails',
+      headers: headers(b.cookie),
+      payload: { email: a.email },
+    });
+    expect(res.statusCode).toBe(409);
+  });
+
+  it('enforces the username-change cooldown', async () => {
+    const u = await registerVerifyLogin(t);
+    const first = await t.app.inject({
+      method: 'POST',
+      url: '/api/account/username',
+      headers: headers(u.cookie),
+      payload: { username: `${u.username}x`, password: u.password },
+    });
+    expect(first.statusCode).toBe(200);
+    const second = await t.app.inject({
+      method: 'POST',
+      url: '/api/account/username',
+      headers: headers(u.cookie),
+      payload: { username: `${u.username}y`, password: u.password },
+    });
+    expect(second.statusCode).toBe(400);
+    expect(second.json().error).toBe('username_cooldown');
+  });
+
+  it('changes password with the current one and rejects a wrong one', async () => {
+    const u = await registerVerifyLogin(t);
+    const wrong = await t.app.inject({
+      method: 'POST',
+      url: '/api/account/password',
+      headers: headers(u.cookie),
+      payload: { currentPassword: 'nope nope nope', newPassword: 'a brand new secret' },
+    });
+    expect(wrong.statusCode).toBe(400);
+    const ok = await t.app.inject({
+      method: 'POST',
+      url: '/api/account/password',
+      headers: headers(u.cookie),
+      payload: { currentPassword: u.password, newPassword: 'a brand new secret' },
+    });
+    expect(ok.statusCode).toBe(200);
+  });
+
+  it('anonymizes on self-deletion while keeping the row', async () => {
+    const u = await registerVerifyLogin(t);
+    const res = await t.app.inject({
+      method: 'POST',
+      url: '/api/account/delete',
+      headers: headers(u.cookie),
+      payload: { password: u.password, confirm: true },
+    });
+    expect(res.statusCode).toBe(200);
+    const emails = await t.db.select().from(userEmails).where(eq(userEmails.userId, u.userId));
+    expect(emails).toHaveLength(0);
+    // Login now impossible.
+    const login = await t.app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      headers: headers(),
+      payload: { username: u.username, password: u.password, turnstileToken: '1x00000000000000000000AA' },
+    });
+    expect(login.statusCode).toBe(401);
+  });
+
+  it('rejects unauthenticated access', async () => {
+    const res = await t.app.inject({ method: 'GET', url: '/api/account/emails', headers: headers() });
+    expect(res.statusCode).toBe(401);
+  });
+});
