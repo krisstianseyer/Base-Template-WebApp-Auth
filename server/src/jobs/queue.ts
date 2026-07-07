@@ -1,6 +1,9 @@
 import PgBoss from 'pg-boss';
 import type { FastifyBaseLogger } from 'fastify';
 import type { AppConfig } from '../config';
+import type { Services } from '../services/index';
+import { registerSendEmailWorker } from './send-email.job';
+import { registerMatureCreditsWorker } from './mature-credits.job';
 
 let boss: PgBoss | null = null;
 
@@ -20,7 +23,8 @@ export function getBoss(): PgBoss | null {
  */
 export async function startQueue(
   config: AppConfig,
-  log: FastifyBaseLogger
+  log: FastifyBaseLogger,
+  services?: Services
 ): Promise<PgBoss | null> {
   if (boss) return boss;
   boss = new PgBoss({ connectionString: config.DATABASE_URL, schema: 'pgboss' });
@@ -28,6 +32,10 @@ export async function startQueue(
   await boss.start();
   await boss.createQueue(QUEUES.sendEmail);
   await boss.createQueue(QUEUES.matureCredits);
+  if (services) {
+    await registerSendEmailWorker(boss, config, log);
+    await registerMatureCreditsWorker(boss, services.credit, log);
+  }
   log.info('pg-boss started');
   return boss;
 }

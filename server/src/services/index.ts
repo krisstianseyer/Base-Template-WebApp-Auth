@@ -10,6 +10,8 @@ import { createAuthService } from './auth.service';
 import { createMfaService } from './mfa.service';
 import { createUserService } from './user.service';
 import { createBillingService } from './billing.service';
+import { createReferralService } from './referral.service';
+import { createCreditService } from './credit.service';
 import { createStripe, type Stripe } from '../lib/stripe';
 
 export interface ServiceContext {
@@ -40,6 +42,14 @@ export function buildServices(ctx: ServiceContext) {
   const user = createUserService({ db, config, email, audit, session, settings, auth });
   const stripe = ctx.stripe ?? createStripe(config);
   const billing = createBillingService({ db, config, stripe, email, audit });
+  const referral = createReferralService({ db, config, email, audit });
+  const credit = createCreditService({ db, config, stripe, email, audit, billing });
+
+  // Bridges: keep referral/credit coupling out of construction cycles by wiring
+  // the swappable hooks after every service exists.
+  auth.onUserRegistered = (userId, code) => referral.attributeSignup(userId, code);
+  billing.onQualifyingInvoice = (userId, planId) => referral.onQualifyingInvoice(userId, planId);
+  billing.onVoidTrigger = (userId, reason) => referral.voidPendingForReferred(userId, reason);
 
   return {
     audit,
@@ -50,6 +60,8 @@ export function buildServices(ctx: ServiceContext) {
     auth,
     user,
     billing,
+    referral,
+    credit,
     stripe,
   };
 }

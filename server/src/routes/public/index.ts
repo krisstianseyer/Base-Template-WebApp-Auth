@@ -9,6 +9,7 @@ import { registerMfaChallengeRoutes } from './mfa';
 import { registerAccountMfaRoutes } from './account-mfa';
 import { registerAccountRoutes } from './account';
 import { registerBillingRoutes } from './billing';
+import { registerReferralRoutes } from './referrals';
 import { planGate } from '../../plugins/plan-gate';
 
 /**
@@ -32,4 +33,5 @@ export async function registerPublicRoutes(app: FastifyInstance): Promise<void> 
   await registerAccountMfaRoutes(app);
   await registerAccountRoutes(app);
   await registerBillingRoutes(app);
+  await registerReferralRoutes(app);
 }

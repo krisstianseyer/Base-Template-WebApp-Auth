@@ -9,7 +9,7 @@ async function main(): Promise<void> {
   const app = await buildApp({ config, db });
 
   // Background jobs (email send, credit maturation). Best-effort in dev.
-  await startQueue(config, app.log).catch((err) => {
+  await startQueue(config, app.log, app.services).catch((err) => {
     app.log.error({ err }, 'queue failed to start; continuing without background jobs');
   });
 

@@ -10,6 +10,7 @@ import { AppError } from './lib/errors';
 import { registerPublicRoutes } from './routes/public/index';
 import { registerAdminRoutes } from './routes/admin/index';
 import { registerWebhookRoutes } from './routes/webhook';
+import { registerReferralCapture } from './routes/referral-capture';
 import type { Services } from './services/index';
 import { buildServices } from './services/index';
 
@@ -81,6 +82,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
   });
 
   await app.register(registerWebhookRoutes);
+  await app.register(registerReferralCapture);
   await app.register(registerPublicRoutes, { prefix: '/api' });
   await app.register(registerAdminRoutes, { prefix: '/admin/api' });
 
