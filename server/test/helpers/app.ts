@@ -14,6 +14,8 @@ import { setTestEnv } from './env';
 import { loadConfig, resetConfigCache } from '../../src/config';
 import { getDb, closeDb, type Database } from '../../src/db/client';
 import { buildApp } from '../../src/app';
+import { buildServices } from '../../src/services/index';
+import type { Stripe } from '../../src/lib/stripe';
 
 export { isPostgresReachable } from './env';
 
@@ -24,12 +26,18 @@ export interface TestApp {
   db: Database;
 }
 
-export async function createTestApp(): Promise<TestApp> {
+export interface CreateTestAppOptions {
+  stripe?: Stripe;
+  /** Skip migrations (for tests that never touch the DB). */
+  skipMigrate?: boolean;
+}
+
+export async function createTestApp(opts: CreateTestAppOptions = {}): Promise<TestApp> {
   setTestEnv();
   resetConfigCache();
   const config = loadConfig();
   const db = getDb(config.DATABASE_URL);
-  if (!migrated) {
+  if (!migrated && !opts.skipMigrate) {
     await db.execute(sql`CREATE EXTENSION IF NOT EXISTS citext`);
     await db.execute(sql`CREATE EXTENSION IF NOT EXISTS pgcrypto`);
     const migrationsFolder = path.resolve(
@@ -39,7 +47,13 @@ export async function createTestApp(): Promise<TestApp> {
     await migrate(db, { migrationsFolder });
     migrated = true;
   }
-  const app = await buildApp({ config, db });
+  const noopLog = {
+    error() {}, warn() {}, info() {}, debug() {}, fatal() {}, trace() {}, child() { return noopLog; },
+  } as unknown as Parameters<typeof buildServices>[0]['log'];
+  const services = opts.stripe
+    ? buildServices({ db, config, log: noopLog, stripe: opts.stripe })
+    : undefined;
+  const app = await buildApp({ config, db, services });
   await app.ready();
   return { app, db };
 }

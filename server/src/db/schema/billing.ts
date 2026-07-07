@@ -3,6 +3,7 @@ import { citext, createdAt, primaryId, tstz } from './_helpers';
 import { users } from './users';
 
 export const planCode = ['free', 'pro', 'business'] as const;
+export type PlanCode = (typeof planCode)[number];
 
 export const plans = pgTable('plans', {
   id: primaryId(),

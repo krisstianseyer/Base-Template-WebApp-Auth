@@ -8,6 +8,8 @@ import { registerAuthRoutes } from './auth';
 import { registerMfaChallengeRoutes } from './mfa';
 import { registerAccountMfaRoutes } from './account-mfa';
 import { registerAccountRoutes } from './account';
+import { registerBillingRoutes } from './billing';
+import { planGate } from '../../plugins/plan-gate';
 
 /**
  * Public API route tree, mounted under `/api`. Session, CSRF, rate limits and
@@ -21,6 +23,7 @@ export async function registerPublicRoutes(app: FastifyInstance): Promise<void> 
   await app.register(turnstile);
   await app.register(sessionPlugin, { kind: 'public', secret });
   await app.register(mfaChallengePlugin, { kind: 'public', secret });
+  await app.register(planGate);
 
   app.get('/health', async () => ({ status: 'ok', scope: 'public' }));
 
@@ -28,4 +31,5 @@ export async function registerPublicRoutes(app: FastifyInstance): Promise<void> 
   await registerMfaChallengeRoutes(app);
   await registerAccountMfaRoutes(app);
   await registerAccountRoutes(app);
+  await registerBillingRoutes(app);
 }

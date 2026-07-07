@@ -9,6 +9,8 @@ import { createEmailService } from './email.service';
 import { createAuthService } from './auth.service';
 import { createMfaService } from './mfa.service';
 import { createUserService } from './user.service';
+import { createBillingService } from './billing.service';
+import { createStripe, type Stripe } from '../lib/stripe';
 
 export interface ServiceContext {
   db: Database;
@@ -16,6 +18,8 @@ export interface ServiceContext {
   log: FastifyBaseLogger;
   /** Test hook: inject a capturing SMTP transport. */
   emailTransport?: Transporter;
+  /** Test hook: inject a fake Stripe client. */
+  stripe?: Stripe;
 }
 
 /**
@@ -34,6 +38,8 @@ export function buildServices(ctx: ServiceContext) {
   // Bridge: login uses real enrollment state without a construction-time cycle.
   auth.enrolledMfaMethods = mfa.enrolledMethods;
   const user = createUserService({ db, config, email, audit, session, settings, auth });
+  const stripe = ctx.stripe ?? createStripe(config);
+  const billing = createBillingService({ db, config, stripe, email, audit });
 
   return {
     audit,
@@ -43,6 +49,8 @@ export function buildServices(ctx: ServiceContext) {
     mfa,
     auth,
     user,
+    billing,
+    stripe,
   };
 }
 
