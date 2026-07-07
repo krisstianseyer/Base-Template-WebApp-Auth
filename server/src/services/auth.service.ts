@@ -121,8 +121,13 @@ export function createAuthService(deps: AuthDeps) {
         ip: input.ip ?? null,
         metadata: { referralCode: input.referralCode ?? null },
       });
+      // Referral attribution (bridged in services/index; no-op until wired).
+      await this.onUserRegistered(created.uid, input.referralCode);
       return { userId: created.uid };
     },
+
+    /** Bridge overridden in services/index to attribute referrals at signup. */
+    async onUserRegistered(_userId: string, _referralCode?: string): Promise<void> {},
 
     async verifyEmail(token: string): Promise<{ userId: string }> {
       const row = await db

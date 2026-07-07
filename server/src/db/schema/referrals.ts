@@ -19,6 +19,7 @@ export const creditType = [
   'applied_to_stripe',
 ] as const;
 export const creditStatus = ['pending', 'payable', 'paid', 'voided'] as const;
+export type CreditStatus = (typeof creditStatus)[number];
 
 export const referralCodes = pgTable(
   'referral_codes',
