@@ -140,6 +140,27 @@ describe.skipIf(!dbUp)('referral attribution + credit lifecycle (needs Postgres)
     expect(paid?.status).toBe('paid');
   });
 
+  it('never double-credits the same qualifying event (attribution + ledger UNIQUE)', async () => {
+    const referrer = await registerVerifyLogin(t);
+    const referred = await registerVerifyLogin(t);
+    const code = await t.app.services.referral.getOrCreateCode(referrer.userId);
+    await t.app.services.referral.attributeSignup(referred.userId, code);
+    const [pro] = await t.db.select().from(plans).where(eq(plans.code, 'pro'));
+    await t.db.insert(subscriptions).values({
+      userId: referred.userId,
+      planId: pro!.id,
+      stripeSubscriptionId: 'sub_idem',
+      status: 'active',
+    });
+    await t.app.services.referral.onQualifyingInvoice(referred.userId, pro!.id);
+    await t.app.services.referral.onQualifyingInvoice(referred.userId, pro!.id);
+    const rows = await t.db
+      .select()
+      .from(creditLedger)
+      .where(eq(creditLedger.userId, referrer.userId));
+    expect(rows).toHaveLength(1);
+  });
+
   it('voids a still-held pending credit on a void trigger (refund/cancel)', async () => {
     const referrer = await registerVerifyLogin(t);
     const referred = await registerVerifyLogin(t);
