@@ -76,6 +76,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Semgrep scan
-        run: semgrep ci --config p/default --config p/nodejs --config p/owasp-top-ten
-        env:
-          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+        # `scan` runs token-less in CI; `--error` fails the job on findings.
+        run: semgrep scan --error --config p/default --config p/nodejs --config p/owasp-top-ten --config p/secrets

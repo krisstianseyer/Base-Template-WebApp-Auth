@@ -33,3 +33,5 @@ server/drizzle/meta/_journal.local.json
 
 # Misc
 *.local
+*.tmp
+testout.txt
