@@ -21,7 +21,7 @@ async function main(): Promise<void> {
   const services: Services = buildServices({ db, config, log: noopLog });
 
   const program = new Command();
-  program.name('cli').description('Auth-template admin CLI');
+  program.name('cli').description('Base Template - WebApp Auth admin CLI');
 
   program
     .command('bootstrap-admin')

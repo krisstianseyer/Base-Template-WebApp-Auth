@@ -1,7 +1,7 @@
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: auth-template-postgres
+    container_name: base-template-webapp-auth-postgres
     environment:
       POSTGRES_USER: auth
       POSTGRES_PASSWORD: auth
@@ -18,7 +18,7 @@ services:
 
   mailpit:
     image: axllent/mailpit:latest
-    container_name: auth-template-mailpit
+    container_name: base-template-webapp-auth-mailpit
     ports:
       - '1025:1025' # SMTP
       - '8025:8025' # Web UI

@@ -1,4 +1,4 @@
-# auth-template
+# Base Template - WebApp Auth
 
 A reusable, security-first base template: username-based auth, multi-email
 accounts, MFA (TOTP / WebAuthn / email OTP), Stripe subscriptions, a referral +
