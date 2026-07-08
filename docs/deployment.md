@@ -47,14 +47,77 @@ See `.env.example` for the full annotated list. Required in production:
    service under `doppler run -- node dist/main.js`.
 3. Rotate secrets in Doppler; syncs propagate. The app needs no code change.
 
-## Post-deploy
+## Post-deploy: executing one-off commands on App Platform
 
-1. `pnpm cli bootstrap-admin` (run once, in the server environment) → store the
-   one-time password securely.
-2. Put Cloudflare Access in front of `admin.<domain>` (see
+App Platform gives you no persistent SSH shell into the running Service, so
+`migrate` / `seed` / `bootstrap-admin` are run one of two ways:
+
+### Migrations (automatic, every deploy)
+
+Add a component of type **Job**, trigger `PRE_DEPLOY`, run command
+`pnpm --filter server migrate`, with the same env vars/secrets as the Service
+component (already listed as step 4 in Path A above). This runs before every
+deploy goes live and is idempotent, so it needs no manual step.
+
+### Seed and bootstrap-admin (one-time, manual)
+
+Two supported ways to get a shell against the deployed environment:
+
+**Console tab (dashboard, interactive)** — open the `server` component in the
+DO dashboard → **Console** tab. This opens an ephemeral shell inside a running
+container instance with the real production env vars loaded. Run:
+```
+pnpm --filter server seed
+pnpm cli bootstrap-admin
+```
+
+**doctl (CLI, scriptable)**:
+```
+doctl apps list
+doctl apps console <app-id> --component server
+```
+then run the same two commands inside that shell.
+
+`seed` is safe to re-run (inserts default plans/config, idempotent on a
+populated DB). `bootstrap-admin` is one-time by design — it refuses to run if
+any admin user already exists, so accidental re-runs are harmless no-ops that
+error out rather than creating a second admin silently.
+
+**Capture the printed one-time password immediately.** The Console/doctl
+session output is not stored by DO anywhere, and the app never persists the
+plaintext password — if you lose it before completing the forced
+password-change + MFA-enrollment flow, you must delete the admin row directly
+in the database and re-run `bootstrap-admin`.
+
+**Fully scripted alternative:** if you don't want to rely on an interactive
+Console session (e.g. for a repeatable IaC-style deploy), define a one-off
+**Job** component (not `PRE_DEPLOY`/`POST_DEPLOY` — a manually-triggered job)
+with run command `pnpm --filter server seed && pnpm cli bootstrap-admin`,
+trigger it once via `doctl apps create-deployment`, capture the printed
+password from the job's logs in the dashboard, then delete or disable that job
+component so it can't be re-triggered by accident.
+
+### Order of operations for a fresh production deploy
+
+1. Deploy the app (the `PRE_DEPLOY` job runs `migrate` automatically).
+2. Open the server Console (or `doctl apps console`) and run:
+   ```
+   pnpm --filter server seed
+   pnpm cli bootstrap-admin
+   ```
+3. Save the printed one-time admin password in a password manager immediately.
+4. Log into `admin.<domain>`, complete the forced password change and
+   TOTP/WebAuthn MFA enrollment right away — no other admin route resolves
+   until both are done.
+5. Put Cloudflare Access in front of `admin.<domain>` (see
    `docs/admin-isolation.md`) and set `CF_ACCESS_ENABLED=true`.
-3. Smoke test: register → verify (real SMTP) → login → subscribe (Stripe test or
-   live) → admin login → forced password change + MFA → one admin mutation.
+6. Point Stripe's webhook at `https://app.<domain>/api/billing/webhook` and
+   copy the signing secret into `STRIPE_WEBHOOK_SECRET` (also listed in Path A
+   above) — do this before the smoke test so subscription events land.
+7. Smoke test: register → verify (real SMTP) → login → subscribe (Stripe test
+   or live) → admin login → forced password change + MFA → one admin
+   mutation (e.g. `pnpm cli user:disable` against a throwaway test user, or
+   the equivalent web route) to confirm CLI/route parity end-to-end in prod.
 
 ## Background jobs
 
