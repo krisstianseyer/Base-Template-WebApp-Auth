@@ -114,6 +114,43 @@ export function createBillingService(deps: BillingDeps) {
       return { url: session.url };
     },
 
+    /**
+     * Reads card summaries (brand/last4/expiry) straight from Stripe — the raw
+     * PAN never touches our DB. Adding/removing a card is handled entirely by
+     * the Billing Portal (see `createPortalSession`), which keeps us out of
+     * PCI scope; this is a read-only convenience for an in-app summary view.
+     */
+    async listPaymentMethods(userId: string): Promise<
+      Array<{ id: string; brand: string; last4: string; expMonth: number; expYear: number; isDefault: boolean }>
+    > {
+      const [existing] = await db
+        .select()
+        .from(stripeCustomers)
+        .where(eq(stripeCustomers.userId, userId))
+        .limit(1);
+      if (!existing) return [];
+
+      const [customer, methods] = await Promise.all([
+        stripe.customers.retrieve(existing.stripeCustomerId),
+        stripe.paymentMethods.list({ customer: existing.stripeCustomerId, type: 'card' }),
+      ]);
+      const defaultId =
+        !customer.deleted && typeof customer.invoice_settings?.default_payment_method === 'string'
+          ? customer.invoice_settings.default_payment_method
+          : null;
+
+      return methods.data
+        .filter((m) => m.card)
+        .map((m) => ({
+          id: m.id,
+          brand: m.card!.brand,
+          last4: m.card!.last4,
+          expMonth: m.card!.exp_month,
+          expYear: m.card!.exp_year,
+          isDefault: m.id === defaultId,
+        }));
+    },
+
     async createPortalSession(userId: string): Promise<{ url: string }> {
       const [existing] = await db
         .select()

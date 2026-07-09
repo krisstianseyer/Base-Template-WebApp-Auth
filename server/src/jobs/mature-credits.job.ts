@@ -1,6 +1,7 @@
 import type PgBoss from 'pg-boss';
 import type { FastifyBaseLogger } from 'fastify';
 import type { CreditService } from '../services/credit.service';
+import type { SettingsService } from '../services/settings.service';
 import { QUEUES } from './queue';
 
 /**
@@ -15,9 +16,16 @@ import { QUEUES } from './queue';
 export async function registerMatureCreditsWorker(
   boss: PgBoss,
   credit: CreditService,
-  log: FastifyBaseLogger
+  log: FastifyBaseLogger,
+  settings: SettingsService
 ): Promise<void> {
   await boss.work(QUEUES.matureCredits, async () => {
+    // Maintenance mode pauses scheduled jobs; skip and let the next tick
+    // pick up where it left off once maintenance ends.
+    if (await settings.get('maintenance_mode')) {
+      log.info('maintenance mode active; skipping credit maturation run');
+      return;
+    }
     const result = await credit.matureCredits();
     log.info(result, 'credit maturation run complete');
   });

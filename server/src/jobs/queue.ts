@@ -34,7 +34,7 @@ export async function startQueue(
   await boss.createQueue(QUEUES.matureCredits);
   if (services) {
     await registerSendEmailWorker(boss, config, log);
-    await registerMatureCreditsWorker(boss, services.credit, log);
+    await registerMatureCreditsWorker(boss, services.credit, log, services.settings);
   }
   log.info('pg-boss started');
   return boss;

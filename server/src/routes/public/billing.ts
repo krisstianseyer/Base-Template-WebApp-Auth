@@ -50,4 +50,15 @@ export async function registerBillingRoutes(app: FastifyInstance): Promise<void>
     const { url } = await app.services.billing.createPortalSession(auth.user.id);
     return reply.send({ url });
   });
+
+  /**
+   * Read-only card summaries for an in-app "payment methods" view. Adding,
+   * removing, or changing the default card is delegated to the Stripe Billing
+   * Portal (`/billing/portal`) so raw card data never reaches our server.
+   */
+  app.get('/billing/payment-methods', async (req, reply) => {
+    const auth = app.authenticate(req);
+    const methods = await app.services.billing.listPaymentMethods(auth.user.id);
+    return reply.send({ paymentMethods: methods });
+  });
 }

@@ -20,6 +20,7 @@ import type { SessionService } from './session.service';
 import type { BillingService } from './billing.service';
 import type { ReferralService } from './referral.service';
 import type { CreditService } from './credit.service';
+import type { SettingsService } from './settings.service';
 
 export interface AdminDeps {
   db: Database;
@@ -30,6 +31,7 @@ export interface AdminDeps {
   billing: BillingService;
   referral: ReferralService;
   credit: CreditService;
+  settings: SettingsService;
 }
 
 /**
@@ -39,7 +41,7 @@ export interface AdminDeps {
  * never diverge (enforced by test/integration/admin-parity.test.ts).
  */
 export function createAdminService(deps: AdminDeps) {
-  const { db, config, stripe, audit, session, billing, referral, credit } = deps;
+  const { db, config, stripe, audit, session, billing, referral, credit, settings } = deps;
 
   async function requireUser(userId: string) {
     const [u] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
@@ -260,6 +262,18 @@ export function createAdminService(deps: AdminDeps) {
       changes: Parameters<ReferralService['setProgramConfig']>[1]
     ): Promise<void> {
       await referral.setProgramConfig(actorUserId, changes);
+    },
+
+    /**
+     * Maintenance mode: blocks public login + authenticated routes (enforced
+     * by `plugins/maintenance-gate.ts`), force-logs-out every public session,
+     * and pauses scheduled jobs that check the flag (see mature-credits job).
+     * Admin namespace is a separate `kind` and is never affected.
+     */
+    async setMaintenanceMode(actorUserId: string, enabled: boolean): Promise<void> {
+      await settings.set('maintenance_mode', enabled);
+      if (enabled) await session.revokeAllInNamespace('public');
+      await log(actorUserId, enabled ? 'admin.maintenance_enabled' : 'admin.maintenance_disabled', 'system', null);
     },
   };
 

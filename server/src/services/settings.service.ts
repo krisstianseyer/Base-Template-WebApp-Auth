@@ -10,6 +10,7 @@ export const SETTING_DEFAULTS = {
   username_reservation_days: 90,
   active_user_days: 30,
   password_reset_per_hour: 3,
+  maintenance_mode: false,
 } as const;
 
 export type SettingKey = keyof typeof SETTING_DEFAULTS;

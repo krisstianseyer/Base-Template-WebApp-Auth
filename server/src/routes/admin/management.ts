@@ -18,6 +18,7 @@ const planCodeSchema = z.object({ planCode: z.enum(['free', 'pro', 'business']) 
 const creditSchema = z.object({ amountCents: z.number().int().positive(), reason: z.string().min(1) });
 const editSchema = z.object({ username: z.string().min(3).max(32).optional() });
 const compSchema = z.object({ until: z.string().datetime(), planCode: z.enum(['pro', 'business']).optional() });
+const maintenanceSchema = z.object({ enabled: z.boolean() });
 const configSchema = z.object({
   qualifyingPlanIds: z.array(z.string().uuid()).optional(),
   creditAmountCents: z.number().int().nonnegative().optional(),
@@ -219,5 +220,18 @@ export async function registerAdminManagementRoutes(app: FastifyInstance): Promi
       limit: q.limit ? Number(q.limit) : 100,
     });
     return reply.send({ entries: rows });
+  });
+
+  // --- Maintenance mode ------------------------------------------------------
+  app.get('/maintenance-mode', async (req, reply) => {
+    await app.requireAdmin(req);
+    const enabled = await app.services.settings.get('maintenance_mode');
+    return reply.send({ enabled });
+  });
+  app.put('/maintenance-mode', async (req, reply) => {
+    const auth = await app.requireAdmin(req);
+    const body = parse(maintenanceSchema, req.body);
+    await admin().setMaintenanceMode(auth.user.id, body.enabled);
+    return reply.send({ ok: true });
   });
 }

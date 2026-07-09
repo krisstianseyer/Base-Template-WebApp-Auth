@@ -45,7 +45,7 @@ export function buildServices(ctx: ServiceContext) {
   const billing = createBillingService({ db, config, stripe, email, audit });
   const referral = createReferralService({ db, config, email, audit });
   const credit = createCreditService({ db, config, stripe, email, audit, billing });
-  const admin = createAdminService({ db, config, stripe, audit, session, billing, referral, credit });
+  const admin = createAdminService({ db, config, stripe, audit, session, billing, referral, credit, settings });
 
   // Bridges: keep referral/credit coupling out of construction cycles by wiring
   // the swappable hooks after every service exists.

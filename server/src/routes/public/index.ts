@@ -11,6 +11,7 @@ import { registerAccountRoutes } from './account';
 import { registerBillingRoutes } from './billing';
 import { registerReferralRoutes } from './referrals';
 import { planGate } from '../../plugins/plan-gate';
+import { maintenanceGate } from '../../plugins/maintenance-gate';
 
 /**
  * Public API route tree, mounted under `/api`. Session, CSRF, rate limits and
@@ -19,6 +20,7 @@ import { planGate } from '../../plugins/plan-gate';
 export async function registerPublicRoutes(app: FastifyInstance): Promise<void> {
   const secret = app.config.SESSION_SECRET_PUBLIC;
 
+  await app.register(maintenanceGate);
   await app.register(rateLimitPlugin, { max: 300, timeWindow: 60_000 });
   await app.register(csrf, { expectedOrigin: app.config.APP_URL });
   await app.register(turnstile);

@@ -1,0 +1,21 @@
+import fp from 'fastify-plugin';
+import type { FastifyInstance } from 'fastify';
+
+/**
+ * Blocks the public namespace when maintenance mode is on: 503 for every
+ * public route except health. Admin routes live in a separate encapsulation
+ * and are never registered against this plugin, so they stay reachable to
+ * turn maintenance mode back off. Existing public sessions are force-revoked
+ * by `admin.setMaintenanceMode` when the flag is enabled, so this check is a
+ * belt-and-suspenders guard against any request still in flight.
+ */
+export const maintenanceGate = fp(async function maintenanceGate(app: FastifyInstance) {
+  app.addHook('onRequest', async (req, reply) => {
+    // req.url includes the mount prefix (e.g. `/api/health`), so match by suffix.
+    if (/\/health(\?|$)/.test(req.url)) return;
+    const enabled = await app.services.settings.get('maintenance_mode');
+    if (enabled) {
+      return reply.code(503).send({ error: 'maintenance', message: 'Service is temporarily down for maintenance' });
+    }
+  });
+});

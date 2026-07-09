@@ -189,4 +189,11 @@ export const CLI_COMMANDS: CliCommand[] = [
     args: [{ name: 'json', required: true }],
     call: (s, actor, [json]) => s.admin.setProgramConfig(actor, JSON.parse(json!)),
   },
+  {
+    name: 'maintenance:set',
+    method: 'setMaintenanceMode',
+    summary: 'Toggle maintenance mode (blocks public logins, force-logs-out users, pauses jobs)',
+    args: [{ name: 'enabled', required: true }],
+    call: (s, actor, [enabled]) => s.admin.setMaintenanceMode(actor, enabled === 'true'),
+  },
 ];

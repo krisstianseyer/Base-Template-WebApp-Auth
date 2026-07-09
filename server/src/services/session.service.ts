@@ -102,6 +102,17 @@ export function createSessionService(db: Database) {
       return res.length;
     },
 
+    /** System-wide logout for a namespace (e.g. maintenance mode). Admins are a
+     * separate `kind` and are never touched by a `'public'` call here. */
+    async revokeAllInNamespace(kind: SessionKind): Promise<number> {
+      const res = await db
+        .update(sessions)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(sessions.kind, kind), isNull(sessions.revokedAt)))
+        .returning({ id: sessions.id });
+      return res.length;
+    },
+
     async listActive(userId: string, kind: SessionKind) {
       return db
         .select()
