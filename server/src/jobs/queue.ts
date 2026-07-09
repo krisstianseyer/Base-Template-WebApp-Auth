@@ -4,12 +4,14 @@ import type { AppConfig } from '../config';
 import type { Services } from '../services/index';
 import { registerSendEmailWorker } from './send-email.job';
 import { registerMatureCreditsWorker } from './mature-credits.job';
+import { registerBroadcastWorker } from './broadcast.job';
 
 let boss: PgBoss | null = null;
 
 export const QUEUES = {
   sendEmail: 'send-email',
   matureCredits: 'mature-credits',
+  broadcast: 'broadcast',
 } as const;
 
 /** Returns the running pg-boss instance, or null if the queue isn't started. */
@@ -32,9 +34,11 @@ export async function startQueue(
   await boss.start();
   await boss.createQueue(QUEUES.sendEmail);
   await boss.createQueue(QUEUES.matureCredits);
+  await boss.createQueue(QUEUES.broadcast);
   if (services) {
     await registerSendEmailWorker(boss, config, log);
     await registerMatureCreditsWorker(boss, services.credit, log, services.settings);
+    await registerBroadcastWorker(boss, services.db, services.email, log);
   }
   log.info('pg-boss started');
   return boss;

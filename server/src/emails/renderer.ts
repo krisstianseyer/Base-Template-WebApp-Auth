@@ -19,6 +19,7 @@ import { primaryEmailChangedEmail } from './templates/primary-email-changed';
 import { accountDeletedEmail } from './templates/account-deleted';
 import { subscriptionWelcomeEmail } from './templates/subscription-welcome';
 import { creditAppliedEmail } from './templates/credit-applied';
+import { broadcastEmail } from './templates/broadcast';
 
 export interface RenderedEmail {
   subject: string;
@@ -44,6 +45,7 @@ export const TEMPLATES = {
   'account-deleted': accountDeletedEmail,
   'subscription-welcome': subscriptionWelcomeEmail,
   'credit-applied': creditAppliedEmail,
+  broadcast: broadcastEmail,
 } as const;
 
 export type TemplateName = keyof typeof TEMPLATES;

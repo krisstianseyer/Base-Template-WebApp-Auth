@@ -196,4 +196,14 @@ export const CLI_COMMANDS: CliCommand[] = [
     args: [{ name: 'enabled', required: true }],
     call: (s, actor, [enabled]) => s.admin.setMaintenanceMode(actor, enabled === 'true'),
   },
+  {
+    name: 'broadcast:send',
+    method: 'broadcastEmail',
+    summary: 'Send an email to every active user with a verified primary email',
+    args: [
+      { name: 'subject', required: true },
+      { name: 'bodyText', required: true },
+    ],
+    call: (s, actor, [subject, bodyText]) => s.admin.broadcastEmail(actor, subject!, bodyText!),
+  },
 ];

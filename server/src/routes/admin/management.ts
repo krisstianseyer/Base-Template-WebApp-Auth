@@ -19,6 +19,7 @@ const creditSchema = z.object({ amountCents: z.number().int().positive(), reason
 const editSchema = z.object({ username: z.string().min(3).max(32).optional() });
 const compSchema = z.object({ until: z.string().datetime(), planCode: z.enum(['pro', 'business']).optional() });
 const maintenanceSchema = z.object({ enabled: z.boolean() });
+const broadcastSchema = z.object({ subject: z.string().min(1).max(200), bodyText: z.string().min(1).max(20_000) });
 const configSchema = z.object({
   qualifyingPlanIds: z.array(z.string().uuid()).optional(),
   creditAmountCents: z.number().int().nonnegative().optional(),
@@ -232,6 +233,14 @@ export async function registerAdminManagementRoutes(app: FastifyInstance): Promi
     const auth = await app.requireAdmin(req);
     const body = parse(maintenanceSchema, req.body);
     await admin().setMaintenanceMode(auth.user.id, body.enabled);
+    return reply.send({ ok: true });
+  });
+
+  // --- Broadcast email ---------------------------------------------------
+  app.post('/broadcast', { config: { rateLimit: { max: 5, timeWindow: 60_000 } } }, async (req, reply) => {
+    const auth = await app.requireAdmin(req);
+    const body = parse(broadcastSchema, req.body);
+    await admin().broadcastEmail(auth.user.id, body.subject, body.bodyText);
     return reply.send({ ok: true });
   });
 }

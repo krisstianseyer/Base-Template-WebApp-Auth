@@ -45,6 +45,7 @@ const MUTATIONS: { cli: string; method: keyof AdminService }[] = [
   { cli: 'credit:revoke', method: 'revokeCredit' },
   { cli: 'referral-config:set', method: 'setProgramConfig' },
   { cli: 'maintenance:set', method: 'setMaintenanceMode' },
+  { cli: 'broadcast:send', method: 'broadcastEmail' },
 ];
 
 describe('admin CLI / web parity (plan §11)', () => {

@@ -15,6 +15,7 @@ import {
   type PlanCode,
 } from '../db/schema/index';
 import { badRequest, forbidden, notFound } from '../lib/errors';
+import { enqueue, QUEUES } from '../jobs/queue';
 import type { AuditService } from './audit.service';
 import type { SessionService } from './session.service';
 import type { BillingService } from './billing.service';
@@ -274,6 +275,17 @@ export function createAdminService(deps: AdminDeps) {
       await settings.set('maintenance_mode', enabled);
       if (enabled) await session.revokeAllInNamespace('public');
       await log(actorUserId, enabled ? 'admin.maintenance_enabled' : 'admin.maintenance_disabled', 'system', null);
+    },
+
+    /**
+     * Enqueues one broadcast job; the `broadcast` worker fans it out to every
+     * active user's verified primary email (see jobs/broadcast.job.ts). Audit
+     * log records the trigger, not each recipient, to keep the log readable.
+     */
+    async broadcastEmail(actorUserId: string, subject: string, bodyText: string): Promise<void> {
+      if (!subject.trim() || !bodyText.trim()) throw badRequest('invalid_broadcast', 'Subject and body are required');
+      await enqueue(QUEUES.broadcast, { subject, bodyText });
+      await log(actorUserId, 'admin.broadcast_sent', 'system', null, { subject });
     },
   };
 

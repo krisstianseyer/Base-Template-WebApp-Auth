@@ -54,6 +54,7 @@ export function buildServices(ctx: ServiceContext) {
   billing.onVoidTrigger = (userId, reason) => referral.voidPendingForReferred(userId, reason);
 
   return {
+    db,
     audit,
     settings,
     session,
