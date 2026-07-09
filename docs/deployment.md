@@ -54,7 +54,18 @@ App Platform gives you no persistent SSH shell into the running Service, so
 
 ### Migrations (automatic, every deploy)
 
-Add a component of type **Job**, trigger `PRE_DEPLOY`, run command
+`pnpm migrate` applies the Drizzle-generated SQL migration files under
+`server/drizzle/` against whatever Postgres `DATABASE_URL` points at — it
+creates/evolves the schema (users, emails, sessions, MFA, subscriptions,
+referrals, credits, audit log, etc.) in order. It is schema-only, not a data
+migration/backfill tool, and it's idempotent: already-applied migrations are
+tracked in a Drizzle history table and skipped on re-run, so running it again
+when nothing changed is a safe no-op.
+
+It must run **before** new app code goes live, otherwise the freshly deployed
+server could query columns/tables the old schema doesn't have yet. That's why
+it's wired as a `PRE_DEPLOY` job rather than something run manually after
+deploy: add a component of type **Job**, trigger `PRE_DEPLOY`, run command
 `pnpm --filter server migrate`, with the same env vars/secrets as the Service
 component (already listed as step 4 in Path A above). This runs before every
 deploy goes live and is idempotent, so it needs no manual step.
