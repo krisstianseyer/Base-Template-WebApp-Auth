@@ -130,6 +130,17 @@ component so it can't be re-triggered by accident.
    mutation (e.g. `pnpm cli user:disable` against a throwaway test user, or
    the equivalent web route) to confirm CLI/route parity end-to-end in prod.
 
+## Rate limiting and horizontal scale
+
+`@fastify/rate-limit` defaults to an in-memory store, which is correct for a
+single instance but lets an attacker bypass limits by hitting different
+instances behind a load balancer. Set `REDIS_URL` (see `.env.example`) when
+running more than one server instance so limit counters are shared across
+instances.
+
+Login lockout counters are DB-backed (not instance-local), so they are
+unaffected by this and scale correctly without Redis.
+
 ## Background jobs
 
 pg-boss runs in-process on the same Postgres (schema `pgboss`). The daily

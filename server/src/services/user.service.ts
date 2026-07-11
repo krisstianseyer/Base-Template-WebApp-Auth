@@ -13,6 +13,7 @@ import {
   subscriptions,
 } from '../db/schema/index';
 import { hashPassword, verifyPassword } from '../lib/password';
+import { isPasswordBreached } from '../lib/password-breach';
 import { generateToken, hashToken } from '../lib/crypto';
 import { badRequest, conflict, notFound } from '../lib/errors';
 import { DAY, LIFETIMES } from '../lib/durations';
@@ -21,6 +22,7 @@ import type { AuditService } from './audit.service';
 import type { SessionService } from './session.service';
 import type { SettingsService } from './settings.service';
 import type { AuthService } from './auth.service';
+import type { FastifyBaseLogger } from 'fastify';
 
 export interface UserDeps {
   db: Database;
@@ -30,10 +32,11 @@ export interface UserDeps {
   session: SessionService;
   settings: SettingsService;
   auth: AuthService;
+  log: FastifyBaseLogger;
 }
 
 export function createUserService(deps: UserDeps) {
-  const { db, email, audit, session, settings, auth } = deps;
+  const { db, config, email, audit, session, settings, auth, log } = deps;
 
   async function listEmails(userId: string) {
     return db
@@ -225,6 +228,10 @@ export function createUserService(deps: UserDeps) {
       if (!user || !user.passwordHash) throw notFound('User not found');
       const ok = await verifyPassword(user.passwordHash, currentPassword);
       if (!ok) throw badRequest('invalid_password', 'Current password is incorrect');
+      if (config.HIBP_CHECK_ENABLED) {
+        const breach = await isPasswordBreached(newPassword, log);
+        if (breach.breached) throw badRequest('password_breached', 'This password has appeared in a data breach', { count: breach.count });
+      }
       const passwordHash = await hashPassword(newPassword);
       await db.update(users).set({ passwordHash, mustChangePassword: false }).where(eq(users.id, userId));
       await session.revokeAll(userId, { exceptId: keepSessionId });

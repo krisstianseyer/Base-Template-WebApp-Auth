@@ -1,4 +1,5 @@
 import { and, eq, gt, sql } from 'drizzle-orm';
+import type { FastifyBaseLogger } from 'fastify';
 import type { Database } from '../db/client';
 import type { AppConfig } from '../config';
 import {
@@ -11,6 +12,7 @@ import {
 } from '../db/schema/index';
 import { generateToken, hashToken } from '../lib/crypto';
 import { hashPassword, verifyPassword, verifyDummy } from '../lib/password';
+import { isPasswordBreached } from '../lib/password-breach';
 import { LIFETIMES } from '../lib/durations';
 import { AppError, GENERIC_AUTH_ERROR, badRequest, conflict } from '../lib/errors';
 import type { EmailService } from './email.service';
@@ -25,6 +27,7 @@ export interface AuthDeps {
   audit: AuditService;
   session: SessionService;
   settings: SettingsService;
+  log: FastifyBaseLogger;
 }
 
 export type LoginResult =
@@ -40,7 +43,7 @@ export interface RegisterInput {
 }
 
 export function createAuthService(deps: AuthDeps) {
-  const { db, config, email, audit, session, settings } = deps;
+  const { db, config, email, audit, session, settings, log } = deps;
 
   /** True if the username is live or within an active reservation window. */
   async function isUsernameUnavailable(username: string): Promise<boolean> {
@@ -90,6 +93,11 @@ export function createAuthService(deps: AuthDeps) {
         .where(and(eq(userEmails.email, emailNorm), eq(userEmails.isVerified, true)))
         .limit(1);
       if (verifiedElsewhere.length) throw genericFail();
+
+      if (config.HIBP_CHECK_ENABLED) {
+        const breach = await isPasswordBreached(input.password, log);
+        if (breach.breached) throw badRequest('password_breached', 'This password has appeared in a data breach', { count: breach.count });
+      }
 
       const passwordHash = await hashPassword(input.password);
 
@@ -330,6 +338,10 @@ export function createAuthService(deps: AuthDeps) {
         .limit(1);
       if (!row || row.usedAt || row.expiresAt.getTime() <= Date.now()) {
         throw badRequest('invalid_token', 'This reset link is invalid or has expired');
+      }
+      if (config.HIBP_CHECK_ENABLED) {
+        const breach = await isPasswordBreached(input.password, log);
+        if (breach.breached) throw badRequest('password_breached', 'This password has appeared in a data breach', { count: breach.count });
       }
       const passwordHash = await hashPassword(input.password);
       await db.transaction(async (tx) => {

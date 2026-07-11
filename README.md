@@ -46,6 +46,8 @@ Every variable is documented in [`.env.example`](./.env.example). Highlights:
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | mixed | `TURNSTILE_DEV_BYPASS=true` for local/test only |
 | `ADMIN_USERNAME` / `ADMIN_EMAIL` | no | read only by `bootstrap-admin` |
 | `SENTRY_DSN`, `CF_ACCESS_ENABLED` | opt | absent = no-op |
+| `REDIS_URL` | no | optional; required for horizontal scaling (shared rate-limit state) |
+| `HIBP_CHECK_ENABLED` | no | check new passwords against Have I Been Pwned (default false) |
 
 > Password validation caps input at **1024 characters** to bound request size.
 > argon2id itself does not truncate; the cap is a request-size guard. Minimum 12.

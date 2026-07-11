@@ -11,7 +11,7 @@ export async function registerWebhookRoutes(app: FastifyInstance): Promise<void>
     done(null, body);
   });
 
-  app.post('/api/billing/webhook', async (req, reply) => {
+  app.post('/api/billing/webhook', { bodyLimit: 1048576 }, async (req, reply) => {
     const sig = req.headers['stripe-signature'];
     const raw = req.body as Buffer;
     if (!sig || !Buffer.isBuffer(raw)) {

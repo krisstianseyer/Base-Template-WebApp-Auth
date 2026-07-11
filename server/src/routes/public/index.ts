@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import cors from '@fastify/cors';
 import { sessionPlugin } from '../../plugins/session';
 import { mfaChallengePlugin } from '../../plugins/mfa-challenge';
 import { turnstile } from '../../plugins/turnstile';
@@ -20,6 +21,11 @@ import { maintenanceGate } from '../../plugins/maintenance-gate';
 export async function registerPublicRoutes(app: FastifyInstance): Promise<void> {
   const secret = app.config.SESSION_SECRET_PUBLIC;
 
+  await app.register(cors, {
+    origin: [app.config.APP_URL],
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+  });
   await app.register(maintenanceGate);
   await app.register(rateLimitPlugin, { max: 300, timeWindow: 60_000 });
   await app.register(csrf, { expectedOrigin: app.config.APP_URL });
