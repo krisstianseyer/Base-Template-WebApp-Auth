@@ -19,6 +19,16 @@ export async function registerReferralRoutes(app: FastifyInstance): Promise<void
   });
 
   app.post(
+    '/referrals/redeem-perk',
+    { config: { rateLimit: { max: 10, timeWindow: 60_000 } } },
+    async (req, reply) => {
+      const auth = app.authenticate(req);
+      const result = await app.services.credit.redeemPerk(auth.user.id);
+      return reply.send(result);
+    }
+  );
+
+  app.post(
     '/referrals/regenerate-code',
     { config: { rateLimit: { max: 10, timeWindow: 60_000 } } },
     async (req, reply) => {

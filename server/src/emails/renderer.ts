@@ -19,6 +19,7 @@ import { primaryEmailChangedEmail } from './templates/primary-email-changed';
 import { accountDeletedEmail } from './templates/account-deleted';
 import { subscriptionWelcomeEmail } from './templates/subscription-welcome';
 import { creditAppliedEmail } from './templates/credit-applied';
+import { creditAvailableEmail } from './templates/credit-available';
 import { broadcastEmail } from './templates/broadcast';
 
 export interface RenderedEmail {
@@ -45,6 +46,7 @@ export const TEMPLATES = {
   'account-deleted': accountDeletedEmail,
   'subscription-welcome': subscriptionWelcomeEmail,
   'credit-applied': creditAppliedEmail,
+  'credit-available': creditAvailableEmail,
   broadcast: broadcastEmail,
 } as const;
 

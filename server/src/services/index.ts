@@ -52,6 +52,7 @@ export function buildServices(ctx: ServiceContext) {
   auth.onUserRegistered = (userId, code) => referral.attributeSignup(userId, code);
   billing.onQualifyingInvoice = (userId, planId) => referral.onQualifyingInvoice(userId, planId);
   billing.onVoidTrigger = (userId, reason) => referral.voidPendingForReferred(userId, reason);
+  billing.onCheckoutStarted = (userId) => credit.applyPayable(userId);
 
   return {
     db,

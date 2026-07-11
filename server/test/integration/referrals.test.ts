@@ -8,6 +8,7 @@ import {
   plans,
   subscriptions,
   stripeCustomers,
+  users,
 } from '../../src/db/schema/index';
 import {
   createTestApp,
@@ -21,12 +22,33 @@ import { headers, registerVerifyLogin } from '../helpers/flows';
 const dbUp = await isPostgresReachable();
 
 function fakeStripe(balanceSpy?: (args: unknown) => void): Stripe {
+  const coupons = new Map<string, unknown>();
   return {
     customers: {
       create: async () => ({ id: `cus_${Math.random().toString(36).slice(2)}` }),
       createBalanceTransaction: async (_id: string, args: unknown) => {
         balanceSpy?.(args);
         return { id: 'cbtxn_fake' };
+      },
+    },
+    coupons: {
+      retrieve: async (id: string) => {
+        const c = coupons.get(id);
+        if (!c) {
+          const err = new Error('No such coupon') as Error & { code: string };
+          err.code = 'resource_missing';
+          throw err;
+        }
+        return c;
+      },
+      create: async (args: { id: string }) => {
+        coupons.set(args.id, args);
+        return args;
+      },
+    },
+    checkout: {
+      sessions: {
+        create: async (args: unknown) => ({ id: 'cs_fake', url: 'https://checkout.stripe.com/fake', __args: args }),
       },
     },
   } as unknown as Stripe;
@@ -119,6 +141,14 @@ describe.skipIf(!dbUp)('referral attribution + credit lifecycle (needs Postgres)
       stripeSubscriptionId: 'sub_referred',
       status: 'active',
     });
+    // Referrer is also a paying customer, so their matured credit applies to
+    // Stripe balance rather than being banked.
+    await t.db.insert(subscriptions).values({
+      userId: referrer.userId,
+      planId: pro!.id,
+      stripeSubscriptionId: 'sub_referrer',
+      status: 'active',
+    });
 
     await t.app.services.referral.onQualifyingInvoice(referred.userId, pro!.id);
     const [pending] = await t.db
@@ -183,7 +213,116 @@ describe.skipIf(!dbUp)('referral attribution + credit lifecycle (needs Postgres)
     expect(row?.status).toBe('voided');
     expect(row?.reason).toBe('charge.refunded');
   });
+
+  it('banks a matured credit for a free-tier referrer instead of applying it to Stripe balance', async () => {
+    const referrer = await createUser(t);
+    const referred = await createUser(t);
+    const code = await t.app.services.referral.getOrCreateCode(referrer.userId);
+    await t.app.services.referral.attributeSignup(referred.userId, code);
+
+    const [pro] = await t.db.select().from(plans).where(eq(plans.code, 'pro'));
+    await t.db.insert(subscriptions).values({
+      userId: referred.userId,
+      planId: pro!.id,
+      stripeSubscriptionId: 'sub_referred_free',
+      status: 'active',
+    });
+    // Referrer has no paying subscription — free tier.
+    await t.app.services.referral.onQualifyingInvoice(referred.userId, pro!.id);
+
+    const future = new Date(Date.now() + 40 * 24 * 3600 * 1000);
+    const result = await t.app.services.credit.matureCredits(future);
+    expect(result.applied).toBe(0);
+    expect(balanceCalls).toHaveLength(0);
+    const [row] = await t.db.select().from(creditLedger).where(eq(creditLedger.userId, referrer.userId));
+    expect(row?.status).toBe('payable');
+  });
+
+  it('redeems banked credits as comped perk-plan days', async () => {
+    const referrer = await createUser(t);
+    await t.db.update(referralProgramConfig).set({ perkDaysPerCredit: 14, perkPlanCode: 'pro' });
+    await t.db.insert(creditLedger).values({
+      userId: referrer.userId,
+      amountCents: 1000,
+      currency: 'usd',
+      type: 'referral',
+      status: 'payable',
+    });
+
+    const result = await t.app.services.credit.redeemPerk(referrer.userId);
+    expect(result.days).toBe(14);
+    expect(result.planCode).toBe('pro');
+    expect(await t.app.services.billing.currentPlanCode(referrer.userId)).toBe('pro');
+
+    const [row] = await t.db.select().from(creditLedger).where(eq(creditLedger.userId, referrer.userId));
+    expect(row?.status).toBe('paid');
+    expect(row?.reason).toBe('perk_redemption');
+
+    await expect(t.app.services.credit.redeemPerk(referrer.userId)).rejects.toThrow();
+  });
+
+  it('rejects redemption when perk redemption is disabled', async () => {
+    const referrer = await createUser(t);
+    await t.db.insert(creditLedger).values({
+      userId: referrer.userId,
+      amountCents: 1000,
+      currency: 'usd',
+      type: 'referral',
+      status: 'payable',
+    });
+    await expect(t.app.services.credit.redeemPerk(referrer.userId)).rejects.toThrow();
+  });
+
+  it('applies a referee discount to checkout for a pending attribution', async () => {
+    const referrer = await createUser(t);
+    const referred = await createUser(t);
+    const code = await t.app.services.referral.getOrCreateCode(referrer.userId);
+    await t.app.services.referral.attributeSignup(referred.userId, code);
+    await t.db.update(referralProgramConfig).set({ refereeRewardCents: 500 });
+
+    const discount = await t.app.services.billing.refereeDiscount(referred.userId);
+    expect(discount).toEqual([{ coupon: `referral-referee-500-usd` }]);
+  });
+
+  it('does not apply a referee discount once the attribution has qualified', async () => {
+    const referrer = await createUser(t);
+    const referred = await createUser(t);
+    const code = await t.app.services.referral.getOrCreateCode(referrer.userId);
+    await t.app.services.referral.attributeSignup(referred.userId, code);
+    await t.db.update(referralAttributions).set({ status: 'qualified' }).where(eq(referralAttributions.referredUserId, referred.userId));
+    await t.db.update(referralProgramConfig).set({ refereeRewardCents: 500 });
+
+    const discount = await t.app.services.billing.refereeDiscount(referred.userId);
+    expect(discount).toBeNull();
+  });
+
+  it('converts banked credits to Stripe balance when the referrer starts checkout', async () => {
+    const referrer = await createUser(t);
+    await t.db.insert(creditLedger).values({
+      userId: referrer.userId,
+      amountCents: 1000,
+      currency: 'usd',
+      type: 'referral',
+      status: 'payable',
+    });
+
+    await t.app.services.credit.applyPayable(referrer.userId);
+    expect(balanceCalls).toHaveLength(1);
+    const [row] = await t.db.select().from(creditLedger).where(eq(creditLedger.userId, referrer.userId));
+    expect(row?.status).toBe('paid');
+  });
 });
+
+let userCounter = 0;
+/** Creates a bare user row directly (no HTTP register call, so it doesn't burn the register rate limit). */
+async function createUser(t: TestApp): Promise<{ userId: string }> {
+  userCounter += 1;
+  const [row] = await t.db
+    .insert(users)
+    .values({ username: `direct${userCounter}${Date.now() % 100000}` })
+    .returning({ id: users.id });
+  return { userId: row!.id };
+}
 
 /** Ensure a program-config row exists with pro/business as qualifying tiers. */
 async function seedProgram(t: TestApp): Promise<void> {

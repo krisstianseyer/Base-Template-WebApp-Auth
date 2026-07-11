@@ -1,11 +1,13 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type Stripe from 'stripe';
 import type { Database } from '../db/client';
 import type { AppConfig } from '../config';
 import {
   creditLedger,
   referralAttributions,
+  referralProgramConfig,
   subscriptions,
+  plans,
   userEmails,
   users,
   type CreditStatus,
@@ -146,6 +148,26 @@ export function createCreditService(deps: CreditDeps) {
           .update(creditLedger)
           .set({ status: 'payable', statusChangedAt: new Date() })
           .where(eq(creditLedger.id, credit.id));
+
+        const [primary] = await db
+          .select({ email: userEmails.email, username: users.username })
+          .from(userEmails)
+          .innerJoin(users, eq(users.id, userEmails.userId))
+          .where(and(eq(userEmails.userId, credit.userId), eq(userEmails.isPrimary, true)))
+          .limit(1);
+
+        // Free-tier / comped-only referrers: bank the credit instead of pushing
+        // it onto an invisible Stripe balance they may never use.
+        if (!(await hasPayingSubscription(credit.userId))) {
+          if (primary) {
+            await email.send(primary.email, 'credit-available', {
+              username: primary.username,
+              amount: `$${(credit.amountCents / 100).toFixed(2)}`,
+            });
+          }
+          continue;
+        }
+
         try {
           await applyToStripeBalance(credit.userId, credit.amountCents);
         } catch {
@@ -157,12 +179,6 @@ export function createCreditService(deps: CreditDeps) {
           .set({ status: 'paid', statusChangedAt: new Date() })
           .where(eq(creditLedger.id, credit.id));
         applied += 1;
-        const [primary] = await db
-          .select({ email: userEmails.email, username: users.username })
-          .from(userEmails)
-          .innerJoin(users, eq(users.id, userEmails.userId))
-          .where(and(eq(userEmails.userId, credit.userId), eq(userEmails.isPrimary, true)))
-          .limit(1);
         if (primary) {
           await email.send(primary.email, 'credit-applied', {
             username: primary.username,
@@ -172,7 +188,91 @@ export function createCreditService(deps: CreditDeps) {
       }
       return { applied, voided };
     },
+
+    /** Pushes any banked (payable) referral credits to Stripe balance; called when a user starts checkout. */
+    async applyPayable(userId: string): Promise<void> {
+      const rows = await db
+        .select()
+        .from(creditLedger)
+        .where(and(eq(creditLedger.userId, userId), eq(creditLedger.type, 'referral'), eq(creditLedger.status, 'payable')));
+      for (const row of rows) {
+        try {
+          await applyToStripeBalance(userId, row.amountCents);
+        } catch {
+          continue; // leave payable; do not lose the credit
+        }
+        await db
+          .update(creditLedger)
+          .set({ status: 'paid', statusChangedAt: new Date() })
+          .where(eq(creditLedger.id, row.id));
+      }
+    },
+
+    /** Redeems all banked referral credits as comped days of the configured perk plan. */
+    async redeemPerk(userId: string): Promise<{ days: number; compedUntil: Date; planCode: string }> {
+      const [cfg] = await db.select().from(referralProgramConfig).limit(1);
+      if (!cfg || cfg.perkDaysPerCredit <= 0) throw badRequest('perk_disabled', 'Perk redemption is not enabled');
+
+      const rows = await db
+        .select()
+        .from(creditLedger)
+        .where(and(eq(creditLedger.userId, userId), eq(creditLedger.type, 'referral'), eq(creditLedger.status, 'payable')));
+      if (!rows.length) throw badRequest('nothing_to_redeem', 'No banked credits to redeem');
+
+      const [plan] = await db.select().from(plans).where(eq(plans.code, cfg.perkPlanCode)).limit(1);
+      if (!plan) throw badRequest('perk_plan_missing', 'Perk plan is not configured');
+
+      const days = rows.length * cfg.perkDaysPerCredit;
+      const compedUntil = await db.transaction(async (tx) => {
+        await tx
+          .update(creditLedger)
+          .set({ status: 'paid', reason: 'perk_redemption', statusChangedAt: new Date() })
+          .where(inArray(creditLedger.id, rows.map((r) => r.id)));
+
+        const [existing] = await tx
+          .select()
+          .from(subscriptions)
+          .where(and(eq(subscriptions.userId, userId), sql`${subscriptions.stripeSubscriptionId} is null`))
+          .limit(1);
+        const base = existing?.compedUntil && existing.compedUntil.getTime() > Date.now() ? existing.compedUntil : new Date();
+        const until = new Date(base.getTime() + days * 24 * 60 * 60 * 1000);
+
+        if (existing) {
+          await tx
+            .update(subscriptions)
+            .set({ status: 'comped', compedUntil: until, planId: plan.id })
+            .where(eq(subscriptions.id, existing.id));
+        } else {
+          await tx.insert(subscriptions).values({
+            userId,
+            planId: plan.id,
+            status: 'comped',
+            compedUntil: until,
+          });
+        }
+        return until;
+      });
+
+      await audit.record({
+        actorUserId: userId,
+        actorType: 'user',
+        action: 'referral.perk_redeemed',
+        targetType: 'user',
+        targetId: userId,
+        metadata: { days, creditIds: rows.map((r) => r.id) },
+      });
+
+      return { days, compedUntil, planCode: plan.code };
+    },
   };
+
+  async function hasPayingSubscription(userId: string): Promise<boolean> {
+    const subs = await db
+      .select({ status: subscriptions.status, stripeSubscriptionId: subscriptions.stripeSubscriptionId })
+      .from(subscriptions)
+      .where(eq(subscriptions.userId, userId));
+    return subs.some((s) => s.stripeSubscriptionId != null && GOOD_STANDING.has(s.status));
+  }
 
   async function referredInGoodStanding(attributionId: string): Promise<boolean> {
     const [attr] = await db
