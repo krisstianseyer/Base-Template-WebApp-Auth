@@ -28,6 +28,9 @@ const configSchema = z.object({
   globalCap: z.number().int().nonnegative().nullable().optional(),
   creditExpiryDays: z.number().int().nonnegative().nullable().optional(),
   stackingAllowed: z.boolean().optional(),
+  refereeRewardCents: z.number().int().nonnegative().optional(),
+  perkDaysPerCredit: z.number().int().nonnegative().optional(),
+  perkPlanCode: z.enum(['free', 'pro', 'business']).optional(),
 });
 
 /**

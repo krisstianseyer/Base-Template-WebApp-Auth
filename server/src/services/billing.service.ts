@@ -10,6 +10,8 @@ import {
   payments,
   userEmails,
   users,
+  referralAttributions,
+  referralProgramConfig,
   type PlanCode,
 } from '../db/schema/index';
 import { badRequest, notFound } from '../lib/errors';
@@ -100,7 +102,10 @@ export function createBillingService(deps: BillingDeps) {
       const plan = await planByCode(code);
       if (!plan?.stripePriceId) throw badRequest('invalid_plan', 'Unknown or unpriced plan');
 
+      await this.onCheckoutStarted(userId);
+
       const customerId = await getOrCreateCustomer(userId);
+      const discounts = await this.refereeDiscount(userId);
       const session = await stripe.checkout.sessions.create({
         mode: 'subscription',
         customer: customerId,
@@ -109,6 +114,7 @@ export function createBillingService(deps: BillingDeps) {
         cancel_url: `${config.APP_URL}/pricing?checkout=cancel`,
         client_reference_id: userId,
         metadata: { userId, planCode: code },
+        ...(discounts ? { discounts } : {}),
       });
       if (!session.url) throw badRequest('checkout_failed', 'Could not start checkout');
       return { url: session.url };
@@ -171,6 +177,40 @@ export function createBillingService(deps: BillingDeps) {
      */
     async onQualifyingInvoice(_userId: string, _planId: string): Promise<void> {},
     async onVoidTrigger(_userId: string, _reason: string): Promise<void> {},
+    /** Converts any banked (payable) referral credits to Stripe balance before checkout. */
+    async onCheckoutStarted(_userId: string): Promise<void> {},
+
+    /**
+     * Double-sided reward: if the user was referred and hasn't yet triggered a
+     * qualifying invoice (attribution still `pending`), apply a one-time,
+     * config-driven discount to their first invoice. Never combined with promo
+     * codes — Stripe forbids `discounts` + `allow_promotion_codes` together,
+     * which checkout never sets, so `stackingAllowed=false` holds by construction.
+     */
+    async refereeDiscount(userId: string): Promise<Stripe.Checkout.SessionCreateParams.Discount[] | null> {
+      const [cfg] = await db.select().from(referralProgramConfig).limit(1);
+      if (!cfg || cfg.refereeRewardCents <= 0) return null;
+      const [attr] = await db
+        .select({ id: referralAttributions.id })
+        .from(referralAttributions)
+        .where(and(eq(referralAttributions.referredUserId, userId), eq(referralAttributions.status, 'pending')))
+        .limit(1);
+      if (!attr) return null;
+
+      const couponId = `referral-referee-${cfg.refereeRewardCents}-${config.currency}`;
+      try {
+        await stripe.coupons.retrieve(couponId);
+      } catch (err) {
+        if ((err as Stripe.errors.StripeError).code !== 'resource_missing') throw err;
+        await stripe.coupons.create({
+          id: couponId,
+          amount_off: cfg.refereeRewardCents,
+          currency: config.currency,
+          duration: 'once',
+        });
+      }
+      return [{ coupon: couponId }];
+    },
 
     /**
      * Idempotent webhook processing. Inserts the event id first (ON CONFLICT DO

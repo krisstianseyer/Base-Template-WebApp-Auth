@@ -10,6 +10,7 @@ import {
 import { sql } from 'drizzle-orm';
 import { citext, createdAt, primaryId, tstz } from './_helpers';
 import { users } from './users';
+import { planCode } from './billing';
 
 export const attributionStatus = ['pending', 'qualified', 'credited', 'voided'] as const;
 export const creditType = [
@@ -96,6 +97,14 @@ export const referralProgramConfig = pgTable('referral_program_config', {
   globalCap: integer('global_cap'),
   creditExpiryDays: integer('credit_expiry_days'),
   stackingAllowed: boolean('stacking_allowed').notNull().default(false),
+  // referee discount on their first paid invoice; 0 disables. Stacking with
+  // promo codes is naturally blocked since checkout never sets
+  // allow_promotion_codes alongside discounts.
+  refereeRewardCents: integer('referee_reward_cents').notNull().default(0),
+  // free-tier redemption: payable referral credits convert to comped days
+  // instead of sitting on an unused Stripe balance. 0 disables redemption.
+  perkDaysPerCredit: integer('perk_days_per_credit').notNull().default(0),
+  perkPlanCode: text('perk_plan_code', { enum: planCode }).notNull().default('pro'),
   updatedAt: tstz('updated_at').notNull().defaultNow(),
   createdAt: createdAt(),
 });

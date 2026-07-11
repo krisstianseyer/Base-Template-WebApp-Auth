@@ -251,7 +251,13 @@ export function createReferralService(deps: ReferralDeps) {
         .from(referralAttributions)
         .where(eq(referralAttributions.referrerUserId, userId))
         .orderBy(desc(referralAttributions.createdAt));
-      return { code, shareUrl: `${config.APP_URL}/r/${code}`, attributions: attrs };
+      const cfg = await getConfig();
+      return {
+        code,
+        shareUrl: `${config.APP_URL}/r/${code}`,
+        attributions: attrs,
+        perk: { daysPerCredit: cfg?.perkDaysPerCredit ?? 0, planCode: cfg?.perkPlanCode ?? 'pro' },
+      };
     },
 
     /** Admin: void/adjust an attribution (with reason). */
@@ -287,6 +293,9 @@ export function createReferralService(deps: ReferralDeps) {
         globalCap: number | null;
         creditExpiryDays: number | null;
         stackingAllowed: boolean;
+        refereeRewardCents: number;
+        perkDaysPerCredit: number;
+        perkPlanCode: 'free' | 'pro' | 'business';
       }>
     ): Promise<void> {
       const existing = await getConfig();
