@@ -1,0 +1,1 @@
+ALTER TABLE "mfa_pending_tokens" ADD COLUMN "failed_attempts" integer DEFAULT 0 NOT NULL;

@@ -9,6 +9,8 @@ const verifySchema = z.object({
   code: z.string().min(1).max(64),
 });
 
+const SENSITIVE = { rateLimit: { max: 10, timeWindow: 60_000 } };
+
 /**
  * Login-time MFA challenge routes. All require a valid pending cookie (issued
  * after the password step). On success the pending token is consumed and a full
@@ -24,39 +26,47 @@ export async function registerMfaChallengeRoutes(app: FastifyInstance): Promise<
     return reply.send({ user });
   }
 
-  app.post('/auth/mfa/verify', async (req, reply) => {
+  app.post('/auth/mfa/verify', { config: SENSITIVE }, async (req, reply) => {
     const body = parse(verifySchema, req.body);
     const pending = await app.getPending(req);
+    await app.services.mfa.assertPendingNotLocked(pending);
     let ok = false;
     if (body.method === 'totp') ok = await app.services.mfa.verifyTotp(pending.userId, body.code);
     else if (body.method === 'email_otp') ok = await app.services.mfa.verifyEmailOtp(pending.userId, body.code, 'login');
     else if (body.method === 'recovery') ok = await app.services.mfa.verifyRecoveryCode(pending.userId, body.code);
-    if (!ok) throw badRequest('mfa_failed', 'Invalid code');
+    if (!ok) {
+      await app.services.mfa.registerFailedPendingAttempt(pending.id);
+      throw badRequest('mfa_failed', 'Invalid code');
+    }
     return completeLogin(req, reply, pending.userId, pending.id);
   });
 
-  app.post('/auth/mfa/email-otp/send', async (req, reply) => {
+  app.post('/auth/mfa/email-otp/send', { config: SENSITIVE }, async (req, reply) => {
     const pending = await app.getPending(req);
     await app.services.mfa.sendEmailOtp(pending.userId, 'login');
     return reply.send({ ok: true });
   });
 
-  app.post('/auth/mfa/webauthn/options', async (req, reply) => {
+  app.post('/auth/mfa/webauthn/options', { config: SENSITIVE }, async (req, reply) => {
     const pending = await app.getPending(req);
     const options = await app.services.mfa.beginWebauthnAuthentication(pending.userId);
     await app.services.mfa.setPendingChallenge(pending.id, options.challenge);
     return reply.send(options);
   });
 
-  app.post('/auth/mfa/webauthn/verify', async (req, reply) => {
+  app.post('/auth/mfa/webauthn/verify', { config: SENSITIVE }, async (req, reply) => {
     const pending = await app.getPending(req);
+    await app.services.mfa.assertPendingNotLocked(pending);
     if (!pending.webauthnChallenge) throw badRequest('no_challenge', 'No WebAuthn challenge in progress');
     const ok = await app.services.mfa.finishWebauthnAuthentication(
       pending.userId,
       pending.webauthnChallenge,
       req.body as never
     );
-    if (!ok) throw badRequest('mfa_failed', 'WebAuthn verification failed');
+    if (!ok) {
+      await app.services.mfa.registerFailedPendingAttempt(pending.id);
+      throw badRequest('mfa_failed', 'WebAuthn verification failed');
+    }
     return completeLogin(req, reply, pending.userId, pending.id);
   });
 }

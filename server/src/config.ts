@@ -50,6 +50,12 @@ const configSchema = z.object({
 
   ADMIN_USERNAME: z.string().optional().default('admin'),
   ADMIN_EMAIL: z.string().optional().default(''),
+
+  HIBP_CHECK_ENABLED: booleanish.default('false'),
+  REDIS_URL: z.string().optional(),
+}).refine((data) => !(data.NODE_ENV === 'production' && data.TURNSTILE_DEV_BYPASS), {
+  message: 'TURNSTILE_DEV_BYPASS must not be true when NODE_ENV=production',
+  path: ['TURNSTILE_DEV_BYPASS'],
 });
 
 export type AppConfig = z.infer<typeof configSchema> & {

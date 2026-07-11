@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, index } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, integer, index } from 'drizzle-orm/pg-core';
 import { citext, createdAt, primaryId, tstz } from './_helpers';
 import { users } from './users';
 
@@ -34,6 +34,7 @@ export const mfaPendingTokens = pgTable('mfa_pending_tokens', {
   kind: text('kind', { enum: sessionKind }).notNull(),
   // WebAuthn assertion challenge bound to this pending token (base64url).
   webauthnChallenge: text('webauthn_challenge'),
+  failedAttempts: integer('failed_attempts').notNull().default(0),
   expiresAt: tstz('expires_at').notNull(),
   consumedAt: tstz('consumed_at'),
   ip: text('ip'),

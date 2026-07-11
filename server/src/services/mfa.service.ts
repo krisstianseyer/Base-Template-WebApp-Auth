@@ -1,4 +1,4 @@
-import { and, eq, isNull, gt } from 'drizzle-orm';
+import { and, eq, isNull, gt, sql } from 'drizzle-orm';
 import * as OTPAuth from 'otpauth';
 import {
   generateRegistrationOptions,
@@ -31,7 +31,7 @@ import {
   safeEqual,
 } from '../lib/crypto';
 import { LIFETIMES } from '../lib/durations';
-import { badRequest, tooManyRequests } from '../lib/errors';
+import { badRequest, tooManyRequests, unauthorized } from '../lib/errors';
 import type { EmailService } from './email.service';
 import type { AuditService } from './audit.service';
 
@@ -46,6 +46,7 @@ export interface MfaDeps {
 }
 
 const TOTP_WINDOW = 1; // ±1 step (~30s) drift tolerance.
+const MAX_PENDING_ATTEMPTS = 5;
 
 export function createMfaService(deps: MfaDeps) {
   const { db, config, email, audit } = deps;
@@ -103,6 +104,23 @@ export function createMfaService(deps: MfaDeps) {
 
   async function setPendingChallenge(id: string, challenge: string) {
     await db.update(mfaPendingTokens).set({ webauthnChallenge: challenge }).where(eq(mfaPendingTokens.id, id));
+  }
+
+  /** Throws + invalidates the challenge once too many wrong codes have been submitted. */
+  async function assertPendingNotLocked(pending: { id: string; failedAttempts: number }): Promise<void> {
+    if (pending.failedAttempts < MAX_PENDING_ATTEMPTS) return;
+    await consumePendingToken(pending.id); // consumed tokens fail resolvePendingToken's lookup
+    throw unauthorized('Too many failed attempts; please log in again');
+  }
+
+  /** Records a wrong code submission against the pending challenge (not the enrolled factor). */
+  async function registerFailedPendingAttempt(id: string): Promise<number> {
+    const [row] = await db
+      .update(mfaPendingTokens)
+      .set({ failedAttempts: sql`${mfaPendingTokens.failedAttempts} + 1` })
+      .where(eq(mfaPendingTokens.id, id))
+      .returning({ failedAttempts: mfaPendingTokens.failedAttempts });
+    return row?.failedAttempts ?? 0;
   }
 
   // --- TOTP ----------------------------------------------------------------
@@ -356,6 +374,8 @@ export function createMfaService(deps: MfaDeps) {
     resolvePendingToken,
     consumePendingToken,
     setPendingChallenge,
+    assertPendingNotLocked,
+    registerFailedPendingAttempt,
     beginTotpEnrollment,
     confirmTotpEnrollment,
     verifyTotp,

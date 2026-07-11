@@ -63,6 +63,7 @@ export async function registerAdminAuthRoutes(app: FastifyInstance): Promise<voi
   app.post('/auth/mfa/verify', { config: SENSITIVE }, async (req, reply) => {
     const body = parse(challengeSchema, req.body);
     const pending = await app.getPending(req);
+    await app.services.mfa.assertPendingNotLocked(pending);
     let ok = false;
     if (body.method === 'totp' && body.code) {
       ok = await app.services.mfa.verifyTotp(pending.userId, body.code);
@@ -75,7 +76,10 @@ export async function registerAdminAuthRoutes(app: FastifyInstance): Promise<voi
         body.response as never
       );
     }
-    if (!ok) throw new AppError(401, 'invalid_credentials', GENERIC_AUTH_ERROR);
+    if (!ok) {
+      await app.services.mfa.registerFailedPendingAttempt(pending.id);
+      throw new AppError(401, 'invalid_credentials', GENERIC_AUTH_ERROR);
+    }
     await app.services.mfa.consumePendingToken(pending.id);
     app.clearMfaChallenge(reply);
     await app.startSession(req, reply, pending.userId, { mfaVerified: true });
