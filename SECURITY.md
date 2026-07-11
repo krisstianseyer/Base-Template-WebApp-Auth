@@ -3,10 +3,14 @@
 This template is built security-first. This document maps the threat model to
 mitigations and to the OWASP Top 10 (2021) and OWASP ASVS v4.
 
-## Reporting
+## Reporting a Vulnerability
 
-Email the maintainer (see repo owner). Do not open public issues for
-vulnerabilities. We aim to acknowledge within 72 hours.
+Please report security vulnerabilities privately:
+
+- **Preferred**: use [GitHub Security Advisories](../../security/advisories/new) for this repository.
+- **Alternative**: email `security@<your-domain>` (repo owner: replace with a real monitored address before deploying this template).
+
+Do not open public issues for vulnerabilities. We aim to acknowledge within 72 hours.
 
 ## Trust boundaries
 
@@ -28,11 +32,11 @@ vulnerabilities. We aim to acknowledge within 72 hours.
 | A02 Cryptographic Failures | Passwords argon2id (64 MiB / t=3 / p=4); tokens & OTPs stored SHA-256-hashed; TOTP secrets AES-256-GCM at rest (`TOTP_ENC_KEY`); cookies HMAC-signed; TLS to DB and in transit. |
 | A03 Injection | Drizzle parameterized queries throughout; zod validation on every request body; no string-built SQL with user input. |
 | A04 Insecure Design | Enumeration-safe flows (register/login/forgot all return generic responses with equalized timing via dummy-hash verify); one-attribution-per-user and one-credit-per-attribution enforced by DB UNIQUE; credit amounts are config-derived, never client-supplied. |
-| A05 Security Misconfiguration | `config.ts` fails fast on missing/invalid env; per-host CSP and rate limits; secrets never committed (`.env` gitignored, `.env.example` documents every var). |
+| A05 Security Misconfiguration | `config.ts` fails fast on missing/invalid env (including rejecting `TURNSTILE_DEV_BYPASS` in production); `@fastify/helmet` security headers (CSP, HSTS, frameguard, referrer policy, Permissions-Policy) plus an explicit CORS allowlist on the public API; per-host CSP and rate limits; secrets never committed (`.env` gitignored, `.env.example` documents every var). |
 | A06 Vulnerable Components | `pnpm audit` in CI; minimal dependency surface; Drizzle avoids a query-engine binary. |
-| A07 Identification & Authentication Failures | Lockout after N failures (admin-tunable); MFA (TOTP/WebAuthn/email-OTP for users, TOTP/WebAuthn only for admins); opaque rotated session tokens with idle + absolute expiry; instant revocation ("log out everywhere", admin force-logout); step-up for sensitive actions. |
+| A07 Identification & Authentication Failures | Lockout after N failures (admin-tunable); MFA (TOTP/WebAuthn/email-OTP for users, TOTP/WebAuthn only for admins) with a per-challenge failed-attempt cap; new passwords optionally checked against Have I Been Pwned (`HIBP_CHECK_ENABLED`); opaque rotated session tokens with idle + absolute expiry; instant revocation ("log out everywhere", admin force-logout, and on password change); step-up for sensitive actions. |
 | A08 Software & Data Integrity Failures | Stripe webhook signature verification on raw body; idempotent event processing (insert-first `ON CONFLICT DO NOTHING`); WebAuthn counter-regression (cloned-authenticator) detection. |
-| A09 Logging & Monitoring Failures | Append-only `audit_log` with actor/type/action/target/metadata/ip; rows survive account deletion (no FK cascade); optional Sentry via `SENTRY_DSN` (no-op when unset). |
+| A09 Logging & Monitoring Failures | Append-only `audit_log` with actor/type/action/target/metadata/ip; rows survive account deletion (no FK cascade); cookie and authorization headers are redacted from application logs; optional Sentry via `SENTRY_DSN` (no-op when unset). |
 | A10 SSRF | No user-controlled outbound URLs; outbound calls limited to Stripe, SMTP, and Turnstile siteverify (fixed hosts). |
 
 ## ASVS highlights

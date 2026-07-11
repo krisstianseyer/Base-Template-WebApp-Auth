@@ -61,12 +61,8 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
   app.post('/account/password', { config: SENSITIVE }, async (req, reply) => {
     const auth = app.authenticate(req);
     const body = parse(changePasswordSchema, req.body);
-    await app.services.user.changePassword(
-      auth.user.id,
-      body.currentPassword,
-      body.newPassword,
-      auth.session.id
-    );
+    await app.services.user.changePassword(auth.user.id, body.currentPassword, body.newPassword);
+    await app.startSession(req, reply, auth.user.id);
     return reply.send({ ok: true });
   });
 

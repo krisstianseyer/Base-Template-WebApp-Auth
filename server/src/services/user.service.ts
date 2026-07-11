@@ -217,12 +217,11 @@ export function createUserService(deps: UserDeps) {
       });
     },
 
-    /** Change password given the current one. Revokes other sessions. */
+    /** Change password given the current one. Revokes ALL sessions, including the current one. */
     async changePassword(
       userId: string,
       currentPassword: string,
-      newPassword: string,
-      keepSessionId?: string
+      newPassword: string
     ): Promise<void> {
       const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
       if (!user || !user.passwordHash) throw notFound('User not found');
@@ -234,7 +233,7 @@ export function createUserService(deps: UserDeps) {
       }
       const passwordHash = await hashPassword(newPassword);
       await db.update(users).set({ passwordHash, mustChangePassword: false }).where(eq(users.id, userId));
-      await session.revokeAll(userId, { exceptId: keepSessionId });
+      await session.revokeAll(userId);
       const [primary] = await db
         .select({ email: userEmails.email })
         .from(userEmails)

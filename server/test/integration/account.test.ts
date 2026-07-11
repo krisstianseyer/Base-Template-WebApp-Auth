@@ -98,6 +98,34 @@ describe.skipIf(!dbUp)('account settings (needs Postgres: docker compose up -d)'
     expect(ok.statusCode).toBe(200);
   });
 
+  it('revokes the old session and issues a fresh one on password change', async () => {
+    const u = await registerVerifyLogin(t);
+    const changed = await t.app.inject({
+      method: 'POST',
+      url: '/api/account/password',
+      headers: headers(u.cookie),
+      payload: { currentPassword: u.password, newPassword: 'a brand new secret' },
+    });
+    expect(changed.statusCode).toBe(200);
+    const newCookie = changed.cookies.find((c) => c.name === 'session');
+    expect(newCookie).toBeDefined();
+    expect(newCookie!.value).not.toBe(u.cookie.replace('session=', ''));
+
+    const withOldCookie = await t.app.inject({
+      method: 'GET',
+      url: '/api/account/mfa',
+      headers: headers(u.cookie),
+    });
+    expect(withOldCookie.statusCode).toBe(401);
+
+    const withNewCookie = await t.app.inject({
+      method: 'GET',
+      url: '/api/account/mfa',
+      headers: headers(`session=${newCookie!.value}`),
+    });
+    expect(withNewCookie.statusCode).toBe(200);
+  });
+
   it('anonymizes on self-deletion while keeping the row', async () => {
     const u = await registerVerifyLogin(t);
     const res = await t.app.inject({
