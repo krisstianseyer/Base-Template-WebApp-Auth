@@ -43,6 +43,8 @@ const MUTATIONS: { cli: string; method: keyof AdminService }[] = [
   { cli: 'referral:regenerate-code', method: 'regenerateReferralCode' },
   { cli: 'credit:grant', method: 'grantCredit' },
   { cli: 'credit:revoke', method: 'revokeCredit' },
+  { cli: 'credit:comp-grant', method: 'compCreditGrant' },
+  { cli: 'credit:comp-revoke', method: 'compCreditRevoke' },
   { cli: 'referral-config:set', method: 'setProgramConfig' },
   { cli: 'maintenance:set', method: 'setMaintenanceMode' },
   { cli: 'broadcast:send', method: 'broadcastEmail' },

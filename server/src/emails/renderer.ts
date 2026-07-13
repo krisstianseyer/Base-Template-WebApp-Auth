@@ -20,6 +20,7 @@ import { accountDeletedEmail } from './templates/account-deleted';
 import { subscriptionWelcomeEmail } from './templates/subscription-welcome';
 import { creditAppliedEmail } from './templates/credit-applied';
 import { creditAvailableEmail } from './templates/credit-available';
+import { compEndingEmail } from './templates/comp-ending';
 import { broadcastEmail } from './templates/broadcast';
 
 export interface RenderedEmail {
@@ -47,6 +48,7 @@ export const TEMPLATES = {
   'subscription-welcome': subscriptionWelcomeEmail,
   'credit-applied': creditAppliedEmail,
   'credit-available': creditAvailableEmail,
+  'comp-ending': compEndingEmail,
   broadcast: broadcastEmail,
 } as const;
 

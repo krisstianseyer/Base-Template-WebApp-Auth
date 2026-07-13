@@ -18,6 +18,9 @@ export const creditType = [
   'admin_grant',
   'admin_revoke',
   'applied_to_stripe',
+  'comp_grant',
+  'comp_burn',
+  'comp_revoke',
 ] as const;
 export const creditStatus = ['pending', 'payable', 'paid', 'voided'] as const;
 export type CreditStatus = (typeof creditStatus)[number];

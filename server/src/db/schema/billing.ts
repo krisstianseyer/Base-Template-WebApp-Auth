@@ -10,6 +10,8 @@ export const plans = pgTable('plans', {
   code: text('code', { enum: planCode }).notNull().unique(),
   name: text('name').notNull(),
   stripePriceId: text('stripe_price_id'),
+  // Monthly price in cents; null for free. Source of truth for comp-credit burns.
+  priceCents: integer('price_cents'),
   features: jsonb('features').notNull().default({}),
   active: boolean('active').notNull().default(true),
   createdAt: createdAt(),
