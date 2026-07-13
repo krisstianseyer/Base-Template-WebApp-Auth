@@ -34,16 +34,26 @@ export interface RegisteredUser {
 
 let counter = 0;
 
+let ipCounter = 0;
+
+/** Unique per-flow client IP so per-IP rate limits never collide across tests. */
+export function nextIp(): string {
+  ipCounter += 1;
+  return `10.99.${Math.floor(ipCounter / 250)}.${(ipCounter % 250) + 1}`;
+}
+
 /** Register, verify the primary email, and log in. Returns a session cookie. */
 export async function registerVerifyLogin(t: TestApp, overrides: Partial<{ username: string; email: string; password: string }> = {}): Promise<RegisteredUser> {
   counter += 1;
   const username = overrides.username ?? `user${counter}${Date.now() % 100000}`;
   const email = overrides.email ?? `${username}@example.com`;
   const password = overrides.password ?? 'correct horse battery';
+  const ip = nextIp();
 
   const reg = await t.app.inject({
     method: 'POST',
     url: '/api/auth/register',
+    remoteAddress: ip,
     headers: headers(),
     payload: { username, email, password, turnstileToken: TURNSTILE },
   });
@@ -70,6 +80,7 @@ export async function registerVerifyLogin(t: TestApp, overrides: Partial<{ usern
   const login = await t.app.inject({
     method: 'POST',
     url: '/api/auth/login',
+    remoteAddress: ip,
     headers: headers(),
     payload: { username, password, turnstileToken: TURNSTILE },
   });

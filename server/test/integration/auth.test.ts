@@ -6,7 +6,7 @@ import {
   isPostgresReachable,
   type TestApp,
 } from '../helpers/app';
-import { headers, registerVerifyLogin, sessionCookie } from '../helpers/flows';
+import { headers, nextIp, registerVerifyLogin, sessionCookie } from '../helpers/flows';
 
 const dbUp = await isPostgresReachable();
 const TURNSTILE = '1x00000000000000000000AA';
@@ -27,6 +27,7 @@ describe.skipIf(!dbUp)('auth lifecycle (needs Postgres: docker compose up -d)', 
     return t.app.inject({
       method: 'POST',
       url: '/api/auth/register',
+      remoteAddress: nextIp(),
       headers: headers(),
       payload: { username, email, password, turnstileToken: TURNSTILE },
     });
@@ -41,15 +42,18 @@ describe.skipIf(!dbUp)('auth lifecycle (needs Postgres: docker compose up -d)', 
 
   it('gives the same error for wrong password and unknown username', async () => {
     const u = await registerVerifyLogin(t);
+    const ip = nextIp();
     const wrong = await t.app.inject({
       method: 'POST',
       url: '/api/auth/login',
+      remoteAddress: ip,
       headers: headers(),
       payload: { username: u.username, password: 'wrong wrong wrong', turnstileToken: TURNSTILE },
     });
     const unknown = await t.app.inject({
       method: 'POST',
       url: '/api/auth/login',
+      remoteAddress: ip,
       headers: headers(),
       payload: { username: 'nobodyhere', password: 'wrong wrong wrong', turnstileToken: TURNSTILE },
     });
@@ -60,10 +64,12 @@ describe.skipIf(!dbUp)('auth lifecycle (needs Postgres: docker compose up -d)', 
 
   it('locks out after repeated failures', async () => {
     const u = await registerVerifyLogin(t);
+    const ip = nextIp();
     for (let i = 0; i < 5; i++) {
       await t.app.inject({
         method: 'POST',
         url: '/api/auth/login',
+        remoteAddress: ip,
         headers: headers(),
         payload: { username: u.username, password: 'bad bad bad bad', turnstileToken: TURNSTILE },
       });
@@ -72,6 +78,7 @@ describe.skipIf(!dbUp)('auth lifecycle (needs Postgres: docker compose up -d)', 
     const res = await t.app.inject({
       method: 'POST',
       url: '/api/auth/login',
+      remoteAddress: ip,
       headers: headers(),
       payload: { username: u.username, password: u.password, turnstileToken: TURNSTILE },
     });
@@ -80,15 +87,18 @@ describe.skipIf(!dbUp)('auth lifecycle (needs Postgres: docker compose up -d)', 
 
   it('returns identical responses for forgot-password regardless of account existence', async () => {
     await registerVerifyLogin(t, { username: 'realuser', email: 'real@example.com' });
+    const ip = nextIp();
     const real = await t.app.inject({
       method: 'POST',
       url: '/api/auth/forgot-password',
+      remoteAddress: ip,
       headers: headers(),
       payload: { identifier: 'realuser', turnstileToken: TURNSTILE },
     });
     const fake = await t.app.inject({
       method: 'POST',
       url: '/api/auth/forgot-password',
+      remoteAddress: ip,
       headers: headers(),
       payload: { identifier: 'ghostuser', turnstileToken: TURNSTILE },
     });
@@ -101,7 +111,7 @@ describe.skipIf(!dbUp)('auth lifecycle (needs Postgres: docker compose up -d)', 
     const u = await registerVerifyLogin(t);
     const me1 = await t.app.inject({ method: 'GET', url: '/api/auth/me', headers: headers(u.cookie) });
     expect(me1.statusCode).toBe(200);
-    await t.app.inject({ method: 'POST', url: '/api/auth/logout-all', headers: headers(u.cookie) });
+    await t.app.inject({ method: 'POST', url: '/api/auth/logout-all', remoteAddress: nextIp(), headers: headers(u.cookie), payload: {} });
     const me2 = await t.app.inject({ method: 'GET', url: '/api/auth/me', headers: headers(u.cookie) });
     expect(me2.statusCode).toBe(401);
   });
@@ -110,6 +120,7 @@ describe.skipIf(!dbUp)('auth lifecycle (needs Postgres: docker compose up -d)', 
     const res = await t.app.inject({
       method: 'POST',
       url: '/api/auth/login',
+      remoteAddress: nextIp(),
       headers: { origin: 'https://evil.example', 'content-type': 'application/json' },
       payload: { username: 'x', password: 'y', turnstileToken: TURNSTILE },
     });
