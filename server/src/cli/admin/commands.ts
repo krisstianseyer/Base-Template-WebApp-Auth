@@ -191,9 +191,9 @@ export const CLI_COMMANDS: CliCommand[] = [
       { name: 'amountCents', required: true },
       { name: 'reason', required: true },
     ],
-    options: [{ flag: '--plan <planCode>', description: 'Plan to fund (default business)' }],
+    options: [{ flag: '--plan <planCode>', description: 'Plan to fund (default: current paid plan, else pro)' }],
     call: (s, actor, [userId, amount, reason], opts) =>
-      s.admin.compCreditGrant(actor, userId!, n(amount!, 'amountCents'), (opts.plan as PlanCode) ?? 'business', reason!),
+      s.admin.compCreditGrant(actor, userId!, n(amount!, 'amountCents'), opts.plan as PlanCode | undefined, reason!),
   },
   {
     name: 'credit:comp-revoke',

@@ -16,7 +16,8 @@ import { parse } from '../../lib/validate';
 const reasonSchema = z.object({ reason: z.string().min(1) });
 const planCodeSchema = z.object({ planCode: z.enum(['free', 'pro', 'business']) });
 const creditSchema = z.object({ amountCents: z.number().int().positive(), reason: z.string().min(1) });
-const compCreditSchema = creditSchema.extend({ planCode: z.enum(['pro', 'business']).default('business') });
+// planCode omitted -> server derives: current paid plan, else first paid tier.
+const compCreditSchema = creditSchema.extend({ planCode: z.enum(['pro', 'business']).optional() });
 const editSchema = z.object({ username: z.string().min(3).max(32).optional() });
 const compSchema = z.object({ until: z.string().datetime(), planCode: z.enum(['pro', 'business']).optional() });
 const maintenanceSchema = z.object({ enabled: z.boolean() });
@@ -119,7 +120,7 @@ export async function registerAdminManagementRoutes(app: FastifyInstance): Promi
     const auth = await app.requireAdmin(req);
     const { id } = req.params as { id: string };
     const body = parse(compCreditSchema, req.body);
-    await admin().compCreditGrant(auth.user.id, id, body.amountCents, body.planCode ?? 'business', body.reason);
+    await admin().compCreditGrant(auth.user.id, id, body.amountCents, body.planCode, body.reason);
     return reply.send({ ok: true });
   });
 

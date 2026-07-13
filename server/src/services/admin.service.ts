@@ -258,8 +258,11 @@ export function createAdminService(deps: AdminDeps) {
       await credit.revoke(actorUserId, userId, amountCents, reason);
     },
 
-    /** Grant an internal comp balance that funds paid-plan access (no Stripe, no card). */
-    async compCreditGrant(actorUserId: string, userId: string, amountCents: number, planCode: PlanCode, reason: string): Promise<void> {
+    /**
+     * Grant an internal comp balance that funds paid-plan access (no Stripe, no card).
+     * planCode omitted -> user's current paid plan, else the first paid tier.
+     */
+    async compCreditGrant(actorUserId: string, userId: string, amountCents: number, planCode: PlanCode | undefined, reason: string): Promise<void> {
       await credit.grantComp(actorUserId, userId, amountCents, planCode, reason);
     },
 

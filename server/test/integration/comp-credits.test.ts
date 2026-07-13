@@ -102,6 +102,28 @@ describe.skipIf(!dbUp)('admin comp credits fund paid-plan access (needs Postgres
     expect(await t.app.services.billing.currentPlanCode(u.userId)).toBe('business');
   });
 
+  it('derives the plan when omitted: first paid tier for free users, current plan for paid', async () => {
+    const u = await registerVerifyLogin(t);
+    const svc = t.app.services;
+
+    // Free user, no plan given -> pro.
+    await svc.credit.grantComp(u.userId, u.userId, 3000, undefined, 'starter');
+    expect(await svc.billing.currentPlanCode(u.userId)).toBe('pro');
+
+    // Explicit upgrade mid-comp.
+    await svc.credit.grantComp(u.userId, u.userId, 4000, 'business', 'upgrade');
+    expect(await svc.billing.currentPlanCode(u.userId)).toBe('business');
+
+    // Top-up with no plan sticks to the current (business) plan.
+    await svc.credit.grantComp(u.userId, u.userId, 2000, undefined, 'top-up');
+    const [sub] = await t.db
+      .select({ code: plans.code })
+      .from(subscriptions)
+      .innerJoin(plans, eq(subscriptions.planId, plans.id))
+      .where(and(eq(subscriptions.userId, u.userId), sql`${subscriptions.stripeSubscriptionId} is null`));
+    expect(sub!.code).toBe('business');
+  });
+
   it('rejects invalid grants and supports revoking a balance', async () => {
     const u = await registerVerifyLogin(t);
     const c = t.app.services.credit;

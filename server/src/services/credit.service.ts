@@ -29,6 +29,7 @@ export interface CreditDeps {
 
 const GOOD_STANDING = new Set(['active', 'trialing', 'past_due']);
 const PLAN_RANK: Record<string, number> = { free: 0, pro: 1, business: 2 };
+const RANK_TO_CODE: PlanCode[] = ['free', 'pro', 'business'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 // ponytail: 30-day month; switch to calendar-month arithmetic if precision matters
 const COMP_PERIOD_MS = 30 * DAY_MS;
@@ -62,6 +63,34 @@ export function createCreditService(deps: CreditDeps) {
       .innerJoin(plans, eq(subscriptions.planId, plans.id))
       .where(eq(subscriptions.userId, userId));
     return rows.some((r) => r.sid != null && GOOD_STANDING.has(r.status) && (PLAN_RANK[r.code] ?? 0) >= minRank);
+  }
+
+  /**
+   * Default plan for a comp grant when the admin didn't pick one: the user's
+   * current effective paid plan (Stripe or active comp), else the first paid
+   * tier — a grant stretches furthest there and top-ups never switch tiers.
+   */
+  async function deriveCompPlan(userId: string): Promise<PlanCode> {
+    const now = new Date();
+    const rows = await db
+      .select({
+        code: plans.code,
+        status: subscriptions.status,
+        sid: subscriptions.stripeSubscriptionId,
+        compedUntil: subscriptions.compedUntil,
+      })
+      .from(subscriptions)
+      .innerJoin(plans, eq(subscriptions.planId, plans.id))
+      .where(eq(subscriptions.userId, userId));
+    let best = 0;
+    for (const r of rows) {
+      const active =
+        r.sid != null
+          ? GOOD_STANDING.has(r.status)
+          : r.status === 'comped' && r.compedUntil != null && r.compedUntil > now;
+      if (active) best = Math.max(best, PLAN_RANK[r.code] ?? 0);
+    }
+    return best > 0 ? RANK_TO_CODE[best]! : 'pro';
   }
 
   async function primaryRecipient(userId: string): Promise<{ email: string; username: string } | undefined> {
@@ -156,10 +185,11 @@ export function createCreditService(deps: CreditDeps) {
      * plan. No Stripe involvement — a monthly burn deducts the plan price and
      * extends the comped subscription while the balance covers it.
      */
-    async grantComp(actorUserId: string, userId: string, amountCents: number, code: PlanCode, reason: string): Promise<void> {
+    async grantComp(actorUserId: string, userId: string, amountCents: number, planCode: PlanCode | undefined, reason: string): Promise<void> {
       if (amountCents <= 0) throw badRequest('invalid_amount', 'Amount must be positive');
       if (!reason.trim()) throw badRequest('reason_required', 'A reason is required');
-      if (code === 'free') throw badRequest('invalid_plan', 'Comp credits require a paid plan');
+      if (planCode === 'free') throw badRequest('invalid_plan', 'Comp credits require a paid plan');
+      const code = planCode ?? (await deriveCompPlan(userId));
       const [plan] = await db.select().from(plans).where(eq(plans.code, code)).limit(1);
       if (!plan || plan.priceCents == null || plan.priceCents <= 0)
         throw badRequest('invalid_plan', 'Plan has no price configured');
