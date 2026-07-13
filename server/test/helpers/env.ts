@@ -17,6 +17,7 @@ export function setTestEnv(): void {
   d('SESSION_SECRET_PUBLIC', 'test-public-session-secret-000000000000');
   d('SESSION_SECRET_ADMIN', 'test-admin-session-secret-0000000000000');
   d('TOTP_ENC_KEY', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=');
+  d('ADMIN_EMAIL', 'admin@auth-template.test');
   d('SMTP_HOST', 'localhost');
   d('SMTP_PORT', '1025');
   d('EMAIL_FROM', 'no-reply@auth-template.test');

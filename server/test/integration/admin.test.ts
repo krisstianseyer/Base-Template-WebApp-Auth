@@ -9,7 +9,7 @@ import {
   isPostgresReachable,
   type TestApp,
 } from '../helpers/app';
-import { registerVerifyLogin } from '../helpers/flows';
+import { nextIp, registerVerifyLogin } from '../helpers/flows';
 import { bootstrapAdmin } from '../../src/cli/bootstrap-admin';
 
 const dbUp = await isPostgresReachable();
@@ -28,7 +28,7 @@ function adminReq(t: TestApp, method: 'GET' | 'POST', url: string, cookie?: stri
     'content-type': 'application/json',
   };
   if (cookie) headers.cookie = cookie;
-  return t.app.inject({ method, url: `/admin/api${url}`, headers, payload });
+  return t.app.inject({ method, url: `/admin/api${url}`, remoteAddress: nextIp(), headers, payload: payload ?? (method === 'POST' ? {} : undefined) });
 }
 
 describe.skipIf(!dbUp)('admin isolation + forced onboarding (needs Postgres)', () => {
