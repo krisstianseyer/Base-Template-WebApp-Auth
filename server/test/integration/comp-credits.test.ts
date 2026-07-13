@@ -41,8 +41,9 @@ describe.skipIf(!dbUp)('admin comp credits fund paid-plan access (needs Postgres
       .where(and(eq(subscriptions.userId, userId), sql`${subscriptions.stripeSubscriptionId} is null`));
   }
 
-  const compEndingCount = () =>
-    t.app.services.email.outbox.filter((m) => m.template === 'comp-ending').length;
+  const templateCount = (template: string) =>
+    t.app.services.email.outbox.filter((m) => m.template === template).length;
+  const compEndingCount = () => templateCount('comp-ending');
 
   it('grant gives immediate access to the chosen plan, burning the first period', async () => {
     const u = await registerVerifyLogin(t);
@@ -80,12 +81,27 @@ describe.skipIf(!dbUp)('admin comp credits fund paid-plan access (needs Postgres
     expect(await svc.billing.currentPlanCode(u.userId)).toBe('business');
     expect(compEndingCount()).toBe(warningsAtStart + 1);
 
-    // Balance can no longer cover a period -> no burn, access lapses.
+    // Balance can no longer cover a period -> no burn, access lapses:
+    // row flips to canceled and the lapse-day email goes out once.
     await expireComp(u.userId);
     await svc.credit.burnComp();
     expect(await svc.credit.compBalance(u.userId)).toBe(1000);
     expect(await svc.billing.currentPlanCode(u.userId)).toBe('free');
     expect(compEndingCount()).toBe(warningsAtStart + 1); // no duplicate warning
+    expect(templateCount('comp-ended')).toBe(1);
+    const [sub] = await t.db
+      .select()
+      .from(subscriptions)
+      .where(and(eq(subscriptions.userId, u.userId), sql`${subscriptions.stripeSubscriptionId} is null`));
+    expect(sub!.status).toBe('canceled');
+
+    // Next daily run: row no longer comped -> no second lapse email.
+    await svc.credit.burnComp();
+    expect(templateCount('comp-ended')).toBe(1);
+
+    // Admin top-up re-activates the comp on the same row.
+    await svc.credit.grantComp(u.userId, u.userId, 2000, 'business', 'top-up');
+    expect(await svc.billing.currentPlanCode(u.userId)).toBe('business');
   });
 
   it('banks the balance while a paying subscription already covers the rank', async () => {

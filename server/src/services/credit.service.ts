@@ -258,7 +258,8 @@ export function createCreditService(deps: CreditDeps) {
      * For each comped subscription whose covered period is ending: deduct one
      * plan price from the comp balance and extend `compedUntil` 30 days. When
      * the remaining balance no longer covers another period, warn by email;
-     * once `compedUntil` passes, `currentPlanCode` reverts to free on its own.
+     * once `compedUntil` passes, mark the row canceled and email that access
+     * ended (`currentPlanCode` already treats it as free at that point).
      */
     async burnComp(now: Date = new Date(), onlyUserId?: string): Promise<{ burned: number }> {
       const rows = await db
@@ -281,7 +282,23 @@ export function createCreditService(deps: CreditDeps) {
         // A real paid subscription of equal/higher rank covers access; bank the balance.
         if (await payingCoversRank(sub.userId, PLAN_RANK[plan.code] ?? 0)) continue;
         const balance = await compBalance(sub.userId);
-        if (balance < price) continue; // exhausted; access lapses when compedUntil passes
+        if (balance < price) {
+          // Exhausted. Once the covered period has passed, close the comp out:
+          // flipping the row off 'comped' both ends it and dedupes this email
+          // (the burn loop only scans 'comped' rows). A later grant re-activates.
+          if (sub.compedUntil && sub.compedUntil.getTime() <= now.getTime()) {
+            await db.update(subscriptions).set({ status: 'canceled' }).where(eq(subscriptions.id, sub.id));
+            const primary = await primaryRecipient(sub.userId);
+            if (primary) {
+              await email.send(primary.email, 'comp-ended', {
+                username: primary.username,
+                planName: plan.name,
+                upgradeUrl: `${config.APP_URL}/pricing`,
+              });
+            }
+          }
+          continue;
+        }
 
         const base = sub.compedUntil && sub.compedUntil.getTime() > now.getTime() ? sub.compedUntil : now;
         const until = new Date(base.getTime() + COMP_PERIOD_MS);
