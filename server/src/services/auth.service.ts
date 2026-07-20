@@ -148,10 +148,14 @@ export function createAuthService(deps: AuthDeps) {
         throw badRequest('invalid_token', 'This verification link is invalid or has expired');
       }
       const result = await db.transaction(async (tx) => {
-        await tx
+        // Atomic claim: only the request that flips usedAt from null wins, so two
+        // concurrent clicks can't both verify (and double-send the welcome email).
+        const claimed = await tx
           .update(emailVerificationTokens)
           .set({ usedAt: new Date() })
-          .where(eq(emailVerificationTokens.id, vt.id));
+          .where(and(eq(emailVerificationTokens.id, vt.id), sql`${emailVerificationTokens.usedAt} is null`))
+          .returning({ id: emailVerificationTokens.id });
+        if (!claimed.length) return null;
         const [ue] = await tx
           .update(userEmails)
           .set({ isVerified: true, verifiedAt: new Date() })
@@ -159,6 +163,9 @@ export function createAuthService(deps: AuthDeps) {
           .returning({ userId: userEmails.userId, email: userEmails.email });
         return ue!;
       });
+      if (!result) {
+        throw badRequest('invalid_token', 'This verification link is invalid or has expired');
+      }
       await audit.record({
         actorUserId: result.userId,
         actorType: 'user',
@@ -198,12 +205,16 @@ export function createAuthService(deps: AuthDeps) {
       if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
         throw new AppError(401, 'invalid_credentials', GENERIC_AUTH_ERROR);
       }
-      if (user.status === 'disabled') {
-        await verifyPassword(user.passwordHash, input.password);
+
+      const ok = await verifyPassword(user.passwordHash, input.password);
+
+      // Only reveal a disabled account to someone who proves they own it (correct
+      // password). Checking before verify would let anyone enumerate disabled
+      // usernames via the distinct 403, without knowing the password.
+      if (ok && user.status === 'disabled') {
         throw new AppError(403, 'account_disabled', 'This account has been disabled');
       }
 
-      const ok = await verifyPassword(user.passwordHash, input.password);
       if (!ok) {
         const nextCount = user.failedLoginCount + 1;
         const locked = nextCount >= threshold;
@@ -344,18 +355,24 @@ export function createAuthService(deps: AuthDeps) {
         if (breach.breached) throw badRequest('password_breached', 'This password has appeared in a data breach', { count: breach.count });
       }
       const passwordHash = await hashPassword(input.password);
-      await db.transaction(async (tx) => {
-        await tx
+      const claimed = await db.transaction(async (tx) => {
+        // Atomic claim so a concurrent replay of the same token can't run the reset
+        // (and its side effects) twice.
+        const c = await tx
           .update(passwordResetTokens)
           .set({ usedAt: new Date() })
-          .where(eq(passwordResetTokens.id, row.id));
+          .where(and(eq(passwordResetTokens.id, row.id), sql`${passwordResetTokens.usedAt} is null`))
+          .returning({ id: passwordResetTokens.id });
+        if (!c.length) return false;
         // Invalidate all other outstanding reset tokens for this user.
         await tx
           .update(passwordResetTokens)
           .set({ usedAt: new Date() })
           .where(and(eq(passwordResetTokens.userId, row.userId), sql`${passwordResetTokens.usedAt} is null`));
         await tx.update(users).set({ passwordHash, mustChangePassword: false }).where(eq(users.id, row.userId));
+        return true;
       });
+      if (!claimed) return; // token consumed concurrently; the winning request finished the reset
       // Revoke all sessions (log-out-everywhere).
       await session.revokeAll(row.userId);
       const [u] = await db

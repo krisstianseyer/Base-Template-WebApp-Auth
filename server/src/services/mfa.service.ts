@@ -261,7 +261,14 @@ export function createMfaService(deps: MfaDeps) {
     const target = code.trim();
     const match = rows.find((r) => safeEqual(r.codeHash, hashToken(target)));
     if (!match) return false;
-    await db.update(recoveryCodes).set({ usedAt: new Date() }).where(eq(recoveryCodes.id, match.id));
+    // Atomic single-use: only the request that flips usedAt from null wins, so the
+    // same recovery code can't clear MFA twice under concurrent submits.
+    const claimed = await db
+      .update(recoveryCodes)
+      .set({ usedAt: new Date() })
+      .where(and(eq(recoveryCodes.id, match.id), isNull(recoveryCodes.usedAt)))
+      .returning({ id: recoveryCodes.id });
+    if (!claimed.length) return false;
     const remaining = rows.length - 1;
     const [u] = await db.select({ username: users.username }).from(users).where(eq(users.id, userId)).limit(1);
     const [primary] = await db

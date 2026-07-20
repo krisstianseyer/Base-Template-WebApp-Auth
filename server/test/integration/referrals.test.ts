@@ -63,11 +63,22 @@ describe('referral capture /r/<code> (no DB needed)', () => {
     await t.app.close();
   });
 
-  it('redirects an unknown code to register without setting a cookie', async () => {
+  it('redirects any code to register and always sets the cookie (no validity leak)', async () => {
+    // The response must be identical for known and unknown codes — setting the
+    // cookie only on a hit would leak code validity. Validity is enforced at
+    // signup instead. Both requests here get a 302 + a ref cookie.
     const res = await t.app.inject({ method: 'GET', url: '/r/nope' });
     expect(res.statusCode).toBe(302);
     expect(res.headers.location).toContain('/register');
-    expect(res.cookies.find((c) => c.name === 'ref')).toBeUndefined();
+    const cookie = res.cookies.find((c) => c.name === 'ref');
+    expect(cookie?.value).toBe('nope');
+  });
+
+  it('caps an oversized code to 64 chars', async () => {
+    // 90 chars: over the 64 cap, under Fastify's default 100-char maxParamLength.
+    const res = await t.app.inject({ method: 'GET', url: `/r/${'a'.repeat(90)}` });
+    const cookie = res.cookies.find((c) => c.name === 'ref');
+    expect(cookie?.value.length).toBe(64);
   });
 });
 

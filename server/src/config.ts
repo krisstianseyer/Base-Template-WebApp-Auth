@@ -46,6 +46,16 @@ const configSchema = z.object({
 
   CF_ACCESS_ENABLED: booleanish.default('false'),
 
+  // How many upstream proxies to trust for X-Forwarded-For / X-Forwarded-Host.
+  // Getting this right is a security control: it decides whether req.ip (used by
+  // rate limiting) and the Host check can be spoofed via forged headers.
+  //   'false' (default) -> trust nothing; req.ip is the socket peer. Correct when
+  //                        the app is exposed directly with no proxy in front.
+  //   a number (e.g. '1') -> trust exactly that many hops. Use behind one LB/CDN.
+  //   a comma list of IPs/CIDRs -> trust only those upstream addresses.
+  //   'true' -> trust any upstream (spoofable; only for trusted private networks).
+  TRUST_PROXY: z.string().optional().default('false'),
+
   SENTRY_DSN: z.string().optional().default(''),
 
   ADMIN_USERNAME: z.string().optional().default('admin'),
@@ -63,7 +73,17 @@ export type AppConfig = z.infer<typeof configSchema> & {
   adminOrigin: URL;
   isProduction: boolean;
   currency: string;
+  trustProxy: boolean | number | string[];
 };
+
+/** Parse TRUST_PROXY into the shape Fastify's `trustProxy` option accepts. */
+function parseTrustProxy(v: string): boolean | number | string[] {
+  const t = v.trim();
+  if (t === '' || t.toLowerCase() === 'false') return false;
+  if (t.toLowerCase() === 'true') return true;
+  if (/^\d+$/.test(t)) return Number(t);
+  return t.split(',').map((s) => s.trim()).filter(Boolean);
+}
 
 let cached: AppConfig | null = null;
 
@@ -82,6 +102,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     adminOrigin: new URL(data.ADMIN_URL),
     isProduction: data.NODE_ENV === 'production',
     currency: 'usd',
+    trustProxy: parseTrustProxy(data.TRUST_PROXY),
   };
 }
 

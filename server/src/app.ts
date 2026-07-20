@@ -42,7 +42,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
               censor: '[redacted]',
             },
           },
-    trustProxy: true,
+    trustProxy: config.trustProxy,
     disableRequestLogging: config.NODE_ENV === 'test',
     genReqId: () => crypto.randomUUID(),
     bodyLimit: 65536,
