@@ -19,8 +19,10 @@ const configSchema = z.object({
 
   DATABASE_URL: z.string().min(1),
 
-  SESSION_SECRET_PUBLIC: z.string().min(16),
-  SESSION_SECRET_ADMIN: z.string().min(16),
+  // Session cookie signing keys (HMAC). Floor at 32 chars so a copied template
+  // can't be deployed with a weak, guessable secret — use 32+ random bytes.
+  SESSION_SECRET_PUBLIC: z.string().min(32),
+  SESSION_SECRET_ADMIN: z.string().min(32),
 
   // 32-byte key, base64 encoded => 44 chars with padding.
   TOTP_ENC_KEY: z
