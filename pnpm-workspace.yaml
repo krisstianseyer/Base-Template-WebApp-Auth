@@ -5,9 +5,5 @@ packages:
   - 'admin-client'
 
 allowBuilds:
-  argon2: set this to true or false
-  esbuild: set this to true or false
-
-onlyBuiltDependencies:
-  - argon2
-  - esbuild
+  argon2: true
+  esbuild: true

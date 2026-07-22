@@ -183,6 +183,31 @@ export const CLI_COMMANDS: CliCommand[] = [
       s.admin.revokeCredit(actor, userId!, n(amount!, 'amountCents'), reason!),
   },
   {
+    name: 'credit:comp-grant',
+    method: 'compCreditGrant',
+    summary: 'Grant comp credits that fund paid-plan access, burned monthly (reason required)',
+    args: [
+      { name: 'userId', required: true },
+      { name: 'amountCents', required: true },
+      { name: 'reason', required: true },
+    ],
+    options: [{ flag: '--plan <planCode>', description: 'Plan to fund (default: current paid plan, else pro)' }],
+    call: (s, actor, [userId, amount, reason], opts) =>
+      s.admin.compCreditGrant(actor, userId!, n(amount!, 'amountCents'), opts.plan as PlanCode | undefined, reason!),
+  },
+  {
+    name: 'credit:comp-revoke',
+    method: 'compCreditRevoke',
+    summary: 'Reduce a comp-credit balance (reason required)',
+    args: [
+      { name: 'userId', required: true },
+      { name: 'amountCents', required: true },
+      { name: 'reason', required: true },
+    ],
+    call: (s, actor, [userId, amount, reason]) =>
+      s.admin.compCreditRevoke(actor, userId!, n(amount!, 'amountCents'), reason!),
+  },
+  {
     name: 'referral-config:set',
     method: 'setProgramConfig',
     summary: 'Edit referral program rules (JSON object of changed fields)',

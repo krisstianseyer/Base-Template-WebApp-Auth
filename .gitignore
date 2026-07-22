@@ -35,3 +35,6 @@ server/drizzle/meta/_journal.local.json
 *.local
 *.tmp
 testout.txt
+
+# Claude Code local tooling
+.claude/
