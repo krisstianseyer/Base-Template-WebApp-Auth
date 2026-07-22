@@ -28,12 +28,14 @@ export const csrf = fp<CsrfOptions>(async function csrf(app: FastifyInstance, op
     // to Referer host check.
     const referer = req.headers.referer;
     if (referer) {
+      let refOrigin: string;
       try {
-        if (new URL(referer).origin !== expected) throw forbidden('CSRF referer mismatch');
-        return;
+        refOrigin = new URL(referer).origin;
       } catch {
         throw forbidden('CSRF referer invalid');
       }
+      if (refOrigin !== expected) throw forbidden('CSRF referer mismatch');
+      return;
     }
     throw forbidden('CSRF check failed: missing Origin');
   });

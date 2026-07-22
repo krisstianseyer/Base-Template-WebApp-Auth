@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import rateLimit from '@fastify/rate-limit';
 import { DAY } from '../lib/durations';
 
 /**
@@ -14,6 +15,16 @@ import { DAY } from '../lib/durations';
  * cookie survives the cross-navigation.
  */
 export async function registerReferralCapture(app: FastifyInstance): Promise<void> {
+  // This unauthenticated endpoint lives at the app root, outside the public
+  // scope's global limiter, so give it its own per-IP floor. Encapsulated to
+  // this plugin — does not touch the /api or /admin limiters.
+  await app.register(rateLimit, {
+    global: true,
+    max: 60,
+    timeWindow: 60_000,
+    keyGenerator: (req) => req.ip,
+  });
+
   app.get<{ Params: { code: string } }>('/r/:code', async (req, reply) => {
     // Cap length: value comes straight from the URL, cookie serialization handles
     // escaping, but there's no reason to persist an oversized attacker string.
