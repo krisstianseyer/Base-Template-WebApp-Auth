@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { loadConfig } from '../config';
 import { getDb, closeDb } from './client';
