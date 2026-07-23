@@ -1,6 +1,6 @@
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { loadConfig } from '../config';
-import { getDb, getPool, closeDb } from './client';
+import { getDb, closeDb } from './client';
 import { sql } from 'drizzle-orm';
 
 /** Applies all pending SQL migrations, ensuring required extensions first. */
@@ -15,7 +15,6 @@ async function run(): Promise<void> {
   await migrate(db, { migrationsFolder: './src/db/migrations' });
   // eslint-disable-next-line no-console
   console.log('migrations applied');
-  await getPool()?.end();
   await closeDb();
 }
 
