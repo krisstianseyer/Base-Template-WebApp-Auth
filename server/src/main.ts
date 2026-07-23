@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { loadConfig } from './config';
 import { getDb, closeDb } from './db/client';
 import { buildApp } from './app';

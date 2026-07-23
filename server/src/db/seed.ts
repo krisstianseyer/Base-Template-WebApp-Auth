@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { loadConfig } from '../config';
 import { getDb, closeDb } from './client';
 import { plans, referralProgramConfig } from './schema/index';
