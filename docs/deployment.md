@@ -6,7 +6,11 @@ the secrets source of truth. The app only ever reads `process.env`.
 ## Components
 
 - **Server** (`server/`): Node service, exposes the public + admin APIs and the
-  Stripe webhook. Runs `pnpm --filter server build && node dist/main.js`.
+  Stripe webhook. Runs `pnpm --filter server start` (`tsx src/main.ts`) — the
+  workspace's `moduleResolution: "Bundler"` + extensionless relative imports
+  aren't plain-Node-ESM-compatible, so `tsc`'s `dist/` output isn't
+  runnable with `node` directly; `pnpm build` still typechecks and is a
+  useful CI/pre-deploy gate, just not the process that serves traffic.
 - **Postgres**: DO Managed Database. Connect with `sslmode=require` and the DO CA
   cert. Use a dedicated least-privilege DB user. Restrict access with Trusted
   Sources / VPC.
@@ -16,7 +20,7 @@ the secrets source of truth. The app only ever reads `process.env`.
 
 ## Environment variables
 
-See `.env.example` for the full annotated list. Required in production:
+See `env.example` for the full annotated list. Required in production:
 
 - `NODE_ENV=production`, `PORT`
 - `APP_URL=https://app.<domain>`, `ADMIN_URL=https://admin.<domain>`
@@ -44,7 +48,7 @@ See `.env.example` for the full annotated list. Required in production:
 
 1. Create a Doppler project/config; add all secrets there.
 2. Use the Doppler ↔ DO integration to sync into the App's env, OR run the
-   service under `doppler run -- node dist/main.js`.
+   service under `doppler run -- pnpm --filter server start`.
 3. Rotate secrets in Doppler; syncs propagate. The app needs no code change.
 
 ## Post-deploy: executing one-off commands on App Platform
@@ -134,7 +138,7 @@ component so it can't be re-triggered by accident.
 
 `@fastify/rate-limit` defaults to an in-memory store, which is correct for a
 single instance but lets an attacker bypass limits by hitting different
-instances behind a load balancer. Set `REDIS_URL` (see `.env.example`) when
+instances behind a load balancer. Set `REDIS_URL` (see `env.example`) when
 running more than one server instance so limit counters are shared across
 instances.
 
