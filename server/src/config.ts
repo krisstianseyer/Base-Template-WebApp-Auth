@@ -47,6 +47,11 @@ const configSchema = z.object({
   TURNSTILE_DEV_BYPASS: booleanish.default('false'),
 
   CF_ACCESS_ENABLED: booleanish.default('false'),
+  // Required when CF_ACCESS_ENABLED — the assertion header is only meaningful if
+  // we can check its signature against the team's JWKS and its `aud` against
+  // this specific Access application.
+  CF_ACCESS_TEAM_DOMAIN: z.string().optional().default(''), // e.g. acme.cloudflareaccess.com
+  CF_ACCESS_AUD: z.string().optional().default(''), // Access application audience tag
 
   // How many upstream proxies to trust for X-Forwarded-For / X-Forwarded-Host.
   // Getting this right is a security control: it decides whether req.ip (used by
@@ -65,10 +70,45 @@ const configSchema = z.object({
 
   HIBP_CHECK_ENABLED: booleanish.default('false'),
   REDIS_URL: z.string().optional(),
-}).refine((data) => !(data.NODE_ENV === 'production' && data.TURNSTILE_DEV_BYPASS), {
-  message: 'TURNSTILE_DEV_BYPASS must not be true when NODE_ENV=production',
-  path: ['TURNSTILE_DEV_BYPASS'],
-});
+})
+  .refine((data) => !(data.NODE_ENV === 'production' && data.TURNSTILE_DEV_BYPASS), {
+    message: 'TURNSTILE_DEV_BYPASS must not be true when NODE_ENV=production',
+    path: ['TURNSTILE_DEV_BYPASS'],
+  })
+  // Shared secrets would collapse the two session namespaces into one: a cookie
+  // minted for the public app would verify against the admin key, and the only
+  // thing left standing between a user and the admin API would be the `kind`
+  // column check. Keep the keys independent.
+  .refine((data) => data.SESSION_SECRET_PUBLIC !== data.SESSION_SECRET_ADMIN, {
+    message: 'SESSION_SECRET_PUBLIC and SESSION_SECRET_ADMIN must be different secrets',
+    path: ['SESSION_SECRET_ADMIN'],
+  })
+  // Same-host deployment defeats host-guard and lets `__Host-` cookies from one
+  // namespace be presented to the other.
+  .refine((data) => new URL(data.APP_URL).host !== new URL(data.ADMIN_URL).host, {
+    message: 'APP_URL and ADMIN_URL must be on different hosts',
+    path: ['ADMIN_URL'],
+  })
+  // `__Host-` cookies require Secure, which requires https. Without it the admin
+  // session cookie silently fails to set in production.
+  .refine(
+    (data) =>
+      data.NODE_ENV !== 'production' ||
+      (new URL(data.APP_URL).protocol === 'https:' &&
+        new URL(data.ADMIN_URL).protocol === 'https:'),
+    {
+      message: 'APP_URL and ADMIN_URL must use https when NODE_ENV=production',
+      path: ['APP_URL'],
+    },
+  )
+  .refine(
+    (data) => !data.CF_ACCESS_ENABLED || (data.CF_ACCESS_TEAM_DOMAIN && data.CF_ACCESS_AUD),
+    {
+      message:
+        'CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD are required when CF_ACCESS_ENABLED=true',
+      path: ['CF_ACCESS_TEAM_DOMAIN'],
+    },
+  );
 
 export type AppConfig = z.infer<typeof configSchema> & {
   appOrigin: URL;

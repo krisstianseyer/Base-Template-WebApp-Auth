@@ -1,6 +1,7 @@
 import fp from 'fastify-plugin';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { getConfig } from '../config';
+import { verifyCfAccessJwt } from '../lib/cf-access';
 
 /**
  * Rejects admin routes on the public host and public routes on the admin host.
@@ -14,13 +15,13 @@ export const hostGuard = fp(async function hostGuard(app: FastifyInstance) {
   const adminHost = config.adminOrigin.host;
   const publicHost = config.appOrigin.host;
 
-  function requestHost(req: FastifyRequest): string {
-    return (req.headers['x-forwarded-host'] as string | undefined) ?? req.headers.host ?? '';
-  }
-
   app.addHook('onRequest', async (req, reply) => {
     const url = req.url;
-    const host = requestHost(req);
+    // `req.host` honours the server's `trustProxy` setting: it only reads
+    // X-Forwarded-Host when an upstream we actually trust set it, and falls back
+    // to the Host header otherwise. Reading the header directly would let anyone
+    // who can reach the origin pick their own namespace.
+    const host = req.host;
     const isAdminRoute = url.startsWith('/admin');
 
     // In development, hosts are localhost:PORT for the API; skip strict matching
@@ -34,9 +35,24 @@ export const hostGuard = fp(async function hostGuard(app: FastifyInstance) {
       return reply.code(404).send({ error: 'not_found', message: 'Not found' });
     }
 
-    // Optional Cloudflare Access belt-and-suspenders for the admin host.
-    if (isAdminRoute && config.CF_ACCESS_ENABLED && !req.headers['cf-access-jwt-assertion']) {
-      return reply.code(403).send({ error: 'forbidden', message: 'Access required' });
+    // Optional Cloudflare Access belt-and-suspenders for the admin host. The
+    // assertion header is only evidence if its signature and audience check out
+    // — otherwise anyone reaching the origin directly can just set the header.
+    if (isAdminRoute && config.CF_ACCESS_ENABLED) {
+      const token = req.headers['cf-access-jwt-assertion'];
+      const forbidden = { error: 'forbidden', message: 'Access required' };
+      if (typeof token !== 'string' || token === '') {
+        return reply.code(403).send(forbidden);
+      }
+      try {
+        await verifyCfAccessJwt(token, {
+          teamDomain: config.CF_ACCESS_TEAM_DOMAIN,
+          aud: config.CF_ACCESS_AUD,
+        });
+      } catch (err) {
+        req.log.warn({ err }, 'cloudflare access assertion rejected');
+        return reply.code(403).send(forbidden);
+      }
     }
   });
 });

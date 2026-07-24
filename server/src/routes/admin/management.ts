@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { usernameSchema } from '@auth-template/shared';
 import {
   users,
   userEmails,
@@ -13,12 +14,20 @@ import {
 } from '../../db/schema/index';
 import { parse } from '../../lib/validate';
 
+// Route params reach the DB as uuids; without this a malformed :id surfaces as a
+// Postgres cast error (a 500 leaking driver detail) instead of a clean 400.
+const idParamSchema = z.object({ id: z.string().uuid() });
+const auditLogQuerySchema = z.object({
+  limit: z.coerce.number().int().positive().max(500).default(100),
+});
 const reasonSchema = z.object({ reason: z.string().min(1) });
 const planCodeSchema = z.object({ planCode: z.enum(['free', 'pro', 'business']) });
 const creditSchema = z.object({ amountCents: z.number().int().positive(), reason: z.string().min(1) });
 // planCode omitted -> server derives: current paid plan, else first paid tier.
 const compCreditSchema = creditSchema.extend({ planCode: z.enum(['pro', 'business']).optional() });
-const editSchema = z.object({ username: z.string().min(3).max(32).optional() });
+// Same charset rule as self-serve rename — an admin shouldn't be able to mint a
+// username the public validator would reject.
+const editSchema = z.object({ username: usernameSchema.optional() });
 const compSchema = z.object({ until: z.string().datetime(), planCode: z.enum(['pro', 'business']).optional() });
 const maintenanceSchema = z.object({ enabled: z.boolean() });
 const broadcastSchema = z.object({ subject: z.string().min(1).max(200), bodyText: z.string().min(1).max(20_000) });
@@ -63,7 +72,7 @@ export async function registerAdminManagementRoutes(app: FastifyInstance): Promi
 
   app.get('/users/:id', async (req, reply) => {
     await app.requireAdmin(req);
-    const { id } = req.params as { id: string };
+    const { id } = parse(idParamSchema, req.params);
     const [u] = await app.db.select().from(users).where(eq(users.id, id)).limit(1);
     if (!u) return reply.code(404).send({ error: 'not_found', message: 'User not found' });
     const emails = await app.db.select().from(userEmails).where(eq(userEmails.userId, id));
@@ -85,7 +94,7 @@ export async function registerAdminManagementRoutes(app: FastifyInstance): Promi
   ) =>
     app.post(`/users/:id/${path}`, async (req, reply) => {
       const auth = await app.requireAdmin(req);
-      const { id } = req.params as { id: string };
+      const { id } = parse(idParamSchema, req.params);
       const result = await fn(auth.user.id, id, req.body);
       return reply.send({ ok: true, result: result ?? null });
     });
@@ -102,7 +111,7 @@ export async function registerAdminManagementRoutes(app: FastifyInstance): Promi
 
   app.post('/users/:id/credit/grant', async (req, reply) => {
     const auth = await app.requireAdmin(req);
-    const { id } = req.params as { id: string };
+    const { id } = parse(idParamSchema, req.params);
     const body = parse(creditSchema, req.body);
     await admin().grantCredit(auth.user.id, id, body.amountCents, body.reason);
     return reply.send({ ok: true });
@@ -110,7 +119,7 @@ export async function registerAdminManagementRoutes(app: FastifyInstance): Promi
 
   app.post('/users/:id/credit/revoke', async (req, reply) => {
     const auth = await app.requireAdmin(req);
-    const { id } = req.params as { id: string };
+    const { id } = parse(idParamSchema, req.params);
     const body = parse(creditSchema, req.body);
     await admin().revokeCredit(auth.user.id, id, body.amountCents, body.reason);
     return reply.send({ ok: true });
@@ -118,7 +127,7 @@ export async function registerAdminManagementRoutes(app: FastifyInstance): Promi
 
   app.post('/users/:id/credit/comp-grant', async (req, reply) => {
     const auth = await app.requireAdmin(req);
-    const { id } = req.params as { id: string };
+    const { id } = parse(idParamSchema, req.params);
     const body = parse(compCreditSchema, req.body);
     await admin().compCreditGrant(auth.user.id, id, body.amountCents, body.planCode, body.reason);
     return reply.send({ ok: true });
@@ -126,7 +135,7 @@ export async function registerAdminManagementRoutes(app: FastifyInstance): Promi
 
   app.post('/users/:id/credit/comp-revoke', async (req, reply) => {
     const auth = await app.requireAdmin(req);
-    const { id } = req.params as { id: string };
+    const { id } = parse(idParamSchema, req.params);
     const body = parse(creditSchema, req.body);
     await admin().compCreditRevoke(auth.user.id, id, body.amountCents, body.reason);
     return reply.send({ ok: true });
@@ -135,7 +144,7 @@ export async function registerAdminManagementRoutes(app: FastifyInstance): Promi
   // --- Subscriptions -------------------------------------------------------
   app.post('/users/:id/subscription/change-tier', async (req, reply) => {
     const auth = await app.requireAdmin(req);
-    const { id } = req.params as { id: string };
+    const { id } = parse(idParamSchema, req.params);
     const body = parse(planCodeSchema, req.body);
     await admin().changeSubscriptionTier(auth.user.id, id, body.planCode);
     return reply.send({ ok: true });
@@ -145,7 +154,7 @@ export async function registerAdminManagementRoutes(app: FastifyInstance): Promi
   userAction('subscription/reactivate', (a, u) => admin().reactivateSubscription(a, u));
   app.post('/users/:id/subscription/comp', async (req, reply) => {
     const auth = await app.requireAdmin(req);
-    const { id } = req.params as { id: string };
+    const { id } = parse(idParamSchema, req.params);
     const body = parse(compSchema, req.body);
     await admin().compSubscription(auth.user.id, id, new Date(body.until), body.planCode ?? 'pro');
     return reply.send({ ok: true });
@@ -159,13 +168,13 @@ export async function registerAdminManagementRoutes(app: FastifyInstance): Promi
   });
   app.post('/payments/:id/retry', async (req, reply) => {
     const auth = await app.requireAdmin(req);
-    const { id } = req.params as { id: string };
+    const { id } = parse(idParamSchema, req.params);
     await admin().retryPayment(auth.user.id, id);
     return reply.send({ ok: true });
   });
   app.post('/payments/:id/refund', async (req, reply) => {
     const auth = await app.requireAdmin(req);
-    const { id } = req.params as { id: string };
+    const { id } = parse(idParamSchema, req.params);
     const reason = (req.body as { reason?: string } | undefined)?.reason;
     await admin().refundPayment(auth.user.id, id, reason);
     return reply.send({ ok: true });
@@ -183,7 +192,7 @@ export async function registerAdminManagementRoutes(app: FastifyInstance): Promi
   });
   app.post('/referrals/:id/void', async (req, reply) => {
     const auth = await app.requireAdmin(req);
-    const { id } = req.params as { id: string };
+    const { id } = parse(idParamSchema, req.params);
     const body = parse(reasonSchema, req.body);
     await admin().voidAttribution(auth.user.id, id, body.reason);
     return reply.send({ ok: true });
@@ -235,11 +244,14 @@ export async function registerAdminManagementRoutes(app: FastifyInstance): Promi
   // --- Audit log (read-only) ----------------------------------------------
   app.get('/audit-log', async (req, reply) => {
     await app.requireAdmin(req);
-    const q = req.query as { action?: string; targetId?: string; limit?: string };
+    const q = req.query as { action?: string; targetId?: string };
+    // `Number('abc')` is NaN, and `Math.min(NaN, 500)` downstream is NaN too —
+    // the cap silently stops capping. Coerce and bound it here instead.
+    const { limit } = parse(auditLogQuerySchema, req.query);
     const rows = await app.services.audit.list({
       action: q.action,
       targetId: q.targetId,
-      limit: q.limit ? Number(q.limit) : 100,
+      limit,
     });
     return reply.send({ entries: rows });
   });

@@ -20,7 +20,7 @@ the secrets source of truth. The app only ever reads `process.env`.
 
 ## Environment variables
 
-See `env.example` for the full annotated list. Required in production:
+See `.env.example` for the full annotated list. Required in production:
 
 - `NODE_ENV=production`, `PORT`
 - `APP_URL=https://app.<domain>`, `ADMIN_URL=https://admin.<domain>`
@@ -31,7 +31,18 @@ See `env.example` for the full annotated list. Required in production:
 - `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PUBLISHABLE_KEY`
 - `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` (never set `TURNSTILE_DEV_BYPASS`)
 - `ADMIN_USERNAME`, `ADMIN_EMAIL` (read only by bootstrap)
-- Optional: `SENTRY_DSN`, `CF_ACCESS_ENABLED=true`
+- `TRUST_PROXY` (see `.env.example`) — must match your actual proxy topology.
+  It decides whether `X-Forwarded-For`/`X-Forwarded-Host` are believed, which in
+  turn decides whether rate-limit keys and the admin host check can be spoofed.
+- Optional: `SENTRY_DSN`, `CF_ACCESS_ENABLED=true` (then `CF_ACCESS_TEAM_DOMAIN`
+  and `CF_ACCESS_AUD` are required — the assertion header is verified against
+  the team's JWKS and the application's audience tag, not merely checked for
+  presence)
+
+`APP_URL` and `ADMIN_URL` must be different hosts and both https in production;
+`SESSION_SECRET_PUBLIC` and `SESSION_SECRET_ADMIN` must differ. Boot fails
+otherwise rather than starting in a state where the namespace isolation is
+cosmetic.
 
 ## Path A — DO App Platform encrypted env
 
@@ -138,7 +149,7 @@ component so it can't be re-triggered by accident.
 
 `@fastify/rate-limit` defaults to an in-memory store, which is correct for a
 single instance but lets an attacker bypass limits by hitting different
-instances behind a load balancer. Set `REDIS_URL` (see `env.example`) when
+instances behind a load balancer. Set `REDIS_URL` (see `.env.example`) when
 running more than one server instance so limit counters are shared across
 instances.
 

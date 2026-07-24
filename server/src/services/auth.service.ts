@@ -85,6 +85,17 @@ export function createAuthService(deps: AuthDeps) {
       const genericFail = () =>
         conflict('registration_failed', 'Could not complete registration with those details');
 
+      // Password work happens before the availability checks on purpose. Bailing
+      // out early on a taken username would return in a few milliseconds while a
+      // free one paid for argon2 — a timing oracle that turns the deliberately
+      // generic error message back into a username/email enumeration channel.
+      if (config.HIBP_CHECK_ENABLED) {
+        const breach = await isPasswordBreached(input.password, log);
+        if (breach.breached) throw badRequest('password_breached', 'This password has appeared in a data breach', { count: breach.count });
+      }
+
+      const passwordHash = await hashPassword(input.password);
+
       if (await isUsernameUnavailable(input.username)) throw genericFail();
 
       const verifiedElsewhere = await db
@@ -93,13 +104,6 @@ export function createAuthService(deps: AuthDeps) {
         .where(and(eq(userEmails.email, emailNorm), eq(userEmails.isVerified, true)))
         .limit(1);
       if (verifiedElsewhere.length) throw genericFail();
-
-      if (config.HIBP_CHECK_ENABLED) {
-        const breach = await isPasswordBreached(input.password, log);
-        if (breach.breached) throw badRequest('password_breached', 'This password has appeared in a data breach', { count: breach.count });
-      }
-
-      const passwordHash = await hashPassword(input.password);
 
       let created: { uid: string; emailId: string };
       try {

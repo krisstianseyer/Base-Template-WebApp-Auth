@@ -1,8 +1,10 @@
 import fp from 'fastify-plugin';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { and, eq } from 'drizzle-orm';
+import { userEmails } from '../db/schema/index';
 import { signValue, unsignValue } from '../lib/crypto';
 import { verifyPassword } from '../lib/password';
-import { forbidden, unauthorized } from '../lib/errors';
+import { AppError, forbidden, unauthorized } from '../lib/errors';
 import { LIFETIMES, sessionLifetime } from '../lib/durations';
 import type { SessionContext, SessionKind } from '../services/session.service';
 
@@ -88,11 +90,27 @@ export const sessionPlugin = fp<SessionPluginOptions>(async function sessionPlug
     return req.auth;
   });
 
-  // Requires a verified primary email for email-dependent actions.
-  app.decorate('requireVerifiedEmail', function requireVerifiedEmail(req: FastifyRequest) {
-    const auth = app.authenticate(req);
-    return auth;
-  });
+  /**
+   * Requires a verified primary email for email-dependent actions. The lookup is
+   * a query, so this is async — the previous synchronous version could only ever
+   * return the auth context unchecked, which is worse than not having the guard
+   * at all.
+   */
+  app.decorate(
+    'requireVerifiedEmail',
+    async function requireVerifiedEmail(req: FastifyRequest): Promise<AuthContext> {
+      const auth = app.authenticate(req);
+      const [primary] = await app.db
+        .select({ isVerified: userEmails.isVerified })
+        .from(userEmails)
+        .where(and(eq(userEmails.userId, auth.user.id), eq(userEmails.isPrimary, true)))
+        .limit(1);
+      if (!primary?.isVerified) {
+        throw new AppError(403, 'email_unverified', 'Verify your email address first');
+      }
+      return auth;
+    }
+  );
 
   app.decorate(
     'requireStepUp',
@@ -135,7 +153,7 @@ declare module 'fastify' {
     ): Promise<string>;
     endSession(req: FastifyRequest, reply: FastifyReply): Promise<void>;
     authenticate(req: FastifyRequest): AuthContext;
-    requireVerifiedEmail(req: FastifyRequest): AuthContext;
+    requireVerifiedEmail(req: FastifyRequest): Promise<AuthContext>;
     requireStepUp(req: FastifyRequest): Promise<AuthContext>;
   }
 }

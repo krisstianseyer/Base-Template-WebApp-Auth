@@ -7,6 +7,7 @@ import type { AppConfig } from './config';
 import type { Database } from './db/client';
 import { errorTracking } from './plugins/error-tracking';
 import { hostGuard } from './plugins/host-guard';
+import { rateLimitPlugin } from './plugins/rate-limit';
 import { AppError } from './lib/errors';
 import { registerPublicRoutes } from './routes/public/index';
 import { registerAdminRoutes } from './routes/admin/index';
@@ -97,22 +98,30 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
   });
 
   // Health: app up + DB reachability.
-  app.get('/health', async (_req, reply) => {
-    let dbUp = true;
-    try {
-      await db.execute(sql`select 1`);
-    } catch {
-      dbUp = false;
-    }
-    return reply.code(dbUp ? 200 : 503).send({
-      status: dbUp ? 'ok' : 'degraded',
-      db: dbUp ? 'up' : 'down',
-      time: new Date().toISOString(),
+  // Root-mounted routes sit outside both namespace limiters, so they get their
+  // own encapsulated one — otherwise /health is a free DB query per request and
+  // the webhook is free signature work for anyone who can reach the origin.
+  await app.register(async (root) => {
+    await root.register(rateLimitPlugin, { max: 120, timeWindow: 60_000 });
+
+    root.get('/health', async (_req, reply) => {
+      let dbUp = true;
+      try {
+        await db.execute(sql`select 1`);
+      } catch {
+        dbUp = false;
+      }
+      return reply.code(dbUp ? 200 : 503).send({
+        status: dbUp ? 'ok' : 'degraded',
+        db: dbUp ? 'up' : 'down',
+        time: new Date().toISOString(),
+      });
     });
+
+    await root.register(registerWebhookRoutes);
+    await root.register(registerReferralCapture);
   });
 
-  await app.register(registerWebhookRoutes);
-  await app.register(registerReferralCapture);
   await app.register(registerPublicRoutes, { prefix: '/api' });
   await app.register(registerAdminRoutes, { prefix: '/admin/api' });
 

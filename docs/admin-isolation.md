@@ -21,9 +21,15 @@ but is isolated by host, cookie namespace, network gate, and RBAC. Two Vite SPAs
 3. **Forced MFA + password gate** (`plugins/admin-guard.ts`): `requireAdmin`
    refuses until the admin has cleared the bootstrap password change AND enrolled
    a strong factor (TOTP or WebAuthn — email OTP is never an admin factor).
-4. **Stricter limits & CSP**: admin scope gets tighter rate limits and (in
+4. **Step-up on mutations** (`plugins/admin-guard.ts`): reads are open for the
+   session's lifetime, but any non-GET admin request needs a factor proven in the
+   last 15 minutes. `POST /admin/api/auth/step-up` (TOTP, recovery code, or
+   WebAuthn via `/auth/step-up/webauthn/challenge`) refreshes the window; a
+   stale one returns `403 mfa_stale`. A stolen admin cookie is therefore
+   read-only. CLI actions are unaffected — they have no session.
+5. **Stricter limits & CSP**: admin scope gets tighter rate limits and (in
    deployment) a stricter per-host CSP. Admin expiries: 30 min idle / 12 h absolute.
-5. **Network gate** in front of `admin.<domain>`.
+6. **Network gate** in front of `admin.<domain>`.
 
 ## Cloudflare Access setup (recommended)
 
@@ -32,8 +38,13 @@ but is isolated by host, cookie namespace, network gate, and RBAC. Two Vite SPAs
 2. Add an **Allow** policy scoped to your admin identities (email list,
    IdP group, or hardware-key-gated policy).
 3. Cloudflare injects `Cf-Access-Jwt-Assertion` on allowed requests.
-4. Set `CF_ACCESS_ENABLED=true`: the app then rejects any admin-host request
-   missing that header (belt-and-suspenders; RBAC remains the primary wall).
+4. Set `CF_ACCESS_ENABLED=true` plus `CF_ACCESS_TEAM_DOMAIN` (e.g.
+   `acme.cloudflareaccess.com`) and `CF_ACCESS_AUD` (the application's audience
+   tag). The app fetches the team's JWKS and rejects any admin-host request
+   whose assertion is missing, unsigned, signed by another key, issued for a
+   different application, or expired. Presence of the header alone proves
+   nothing — anyone reaching the origin directly can set it — so the signature
+   check is what makes this a gate. RBAC remains the primary wall.
 
 ### Minimum alternative
 

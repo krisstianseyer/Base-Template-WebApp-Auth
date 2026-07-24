@@ -29,6 +29,13 @@
       "when": 1783965004259,
       "tag": "0003_reflective_sage",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1784932999450,
+      "tag": "0004_steep_power_pack",
+      "breakpoints": true
     }
   ]
 }

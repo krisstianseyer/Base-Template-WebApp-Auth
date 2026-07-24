@@ -12,7 +12,10 @@ import type { FastifyInstance } from 'fastify';
 export const maintenanceGate = fp(async function maintenanceGate(app: FastifyInstance) {
   app.addHook('onRequest', async (req, reply) => {
     // req.url includes the mount prefix (e.g. `/api/health`), so match by suffix.
-    if (/\/health(\?|$)/.test(req.url)) return;
+    // Strip the query string first — otherwise `/api/anything?next=/health`
+    // would read as a health check and skip the gate entirely.
+    const path = req.url.split('?', 1)[0]!;
+    if (path.endsWith('/health')) return;
     const enabled = await app.services.settings.get('maintenance_mode');
     if (enabled) {
       return reply.code(503).send({ error: 'maintenance', message: 'Service is temporarily down for maintenance' });

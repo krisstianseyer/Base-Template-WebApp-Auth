@@ -1,4 +1,4 @@
-import { and, eq, ne, sql } from 'drizzle-orm';
+import { and, eq, gt, ne, sql } from 'drizzle-orm';
 import type Stripe from 'stripe';
 import type { Database } from '../db/client';
 import type { AppConfig } from '../config';
@@ -12,9 +12,11 @@ import {
   webauthnCredentials,
   recoveryCodes,
   emailOtpCodes,
+  usernameHistory,
   type PlanCode,
 } from '../db/schema/index';
 import { badRequest, forbidden, notFound } from '../lib/errors';
+import { DAY } from '../lib/durations';
 import { enqueue, QUEUES } from '../jobs/queue';
 import type { AuditService } from './audit.service';
 import type { SessionService } from './session.service';
@@ -118,12 +120,42 @@ export function createAdminService(deps: AdminDeps) {
       userId: string,
       changes: { username?: string }
     ): Promise<void> {
-      await requireUser(userId);
-      const patch: { username?: string } = {};
-      if (changes.username) patch.username = changes.username.trim();
-      if (Object.keys(patch).length === 0) return;
+      const user = await requireUser(userId);
+      const username = changes.username?.trim();
+      if (!username || username === user.username) return;
+
+      // The unique index alone doesn't cover names still inside another user's
+      // release reservation, and skipping the history row would let the old name
+      // be reclaimed immediately. Rename through the same rules the self-serve
+      // path uses, minus the per-user cooldown (an admin override is the point).
+      const [reserved] = await db
+        .select({ id: usernameHistory.id })
+        .from(usernameHistory)
+        .where(
+          and(
+            eq(usernameHistory.oldUsername, username),
+            ne(usernameHistory.userId, userId),
+            gt(usernameHistory.reservedUntil, new Date())
+          )
+        )
+        .limit(1);
+      if (reserved) throw badRequest('username_taken', 'That username is already in use');
+
+      const reservationDays = await settings.get('username_reservation_days');
+      const now = new Date();
       try {
-        await db.update(users).set(patch).where(eq(users.id, userId));
+        await db.transaction(async (tx) => {
+          await tx.insert(usernameHistory).values({
+            userId,
+            oldUsername: user.username,
+            newUsername: username,
+            reservedUntil: new Date(now.getTime() + reservationDays * DAY),
+          });
+          await tx
+            .update(users)
+            .set({ username, usernameChangedAt: now })
+            .where(eq(users.id, userId));
+        });
       } catch {
         throw badRequest('username_taken', 'That username is already in use');
       }

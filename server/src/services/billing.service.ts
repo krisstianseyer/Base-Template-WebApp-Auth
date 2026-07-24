@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type Stripe from 'stripe';
 import type { Database } from '../db/client';
 import type { AppConfig } from '../config';
@@ -213,17 +213,24 @@ export function createBillingService(deps: BillingDeps) {
     },
 
     /**
-     * Idempotent webhook processing. Inserts the event id first (ON CONFLICT DO
-     * NOTHING); a conflict means we already processed it. Signature must be
-     * verified by the caller before invoking this.
+     * Idempotent webhook processing. The event id is claimed first; a row that
+     * already carries `processedAt` is a true duplicate and is skipped. A row
+     * without it is an earlier attempt that threw partway through — Stripe's
+     * retry is exactly the thing meant to finish it, so it's allowed through
+     * rather than being swallowed as a duplicate. Signature must be verified by
+     * the caller before invoking this.
      */
     async processEvent(event: Stripe.Event): Promise<{ processed: boolean }> {
       const [inserted] = await db
         .insert(stripeWebhookEvents)
         .values({ stripeEventId: event.id, type: event.type, payload: event as unknown as object })
-        .onConflictDoNothing({ target: stripeWebhookEvents.stripeEventId })
-        .returning({ id: stripeWebhookEvents.id });
-      if (!inserted) return { processed: false }; // duplicate
+        .onConflictDoUpdate({
+          target: stripeWebhookEvents.stripeEventId,
+          // No-op write purely to get the existing row back with its processedAt.
+          set: { type: sql`excluded.type` },
+        })
+        .returning({ id: stripeWebhookEvents.id, processedAt: stripeWebhookEvents.processedAt });
+      if (!inserted || inserted.processedAt) return { processed: false }; // duplicate
 
       await this.dispatch(event);
 

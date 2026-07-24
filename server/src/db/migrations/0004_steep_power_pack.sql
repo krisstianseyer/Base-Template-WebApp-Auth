@@ -1,0 +1,1 @@
+ALTER TABLE "mfa_enrollments" ADD COLUMN "last_used_step" integer;

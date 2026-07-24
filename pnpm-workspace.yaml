@@ -7,3 +7,8 @@ packages:
 allowBuilds:
   argon2: true
   esbuild: true
+
+# drizzle-kit still pulls the deprecated @esbuild-kit/* shims, which pin an
+# esbuild with GHSA-67mh-4wv8-2f99. Nothing here depends on the old behaviour.
+overrides:
+  esbuild@<0.24.3: '>=0.24.3'

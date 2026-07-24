@@ -21,7 +21,7 @@ ERD, auth flows, referral design, admin isolation, and deployment.
 
 ```bash
 pnpm install
-cp env.example .env             # fill in values (dev defaults work with docker-compose)
+cp .env.example .env            # fill in values (dev defaults work with docker-compose)
 docker compose up -d            # Postgres + Mailpit
 pnpm migrate                    # apply migrations
 pnpm seed                       # plans + referral program config
@@ -33,7 +33,7 @@ Then register → verify (open Mailpit at http://localhost:8025) → login → s
 
 ## Environment variables
 
-Every variable is documented in [`env.example`](./env.example). Highlights:
+Every variable is documented in [`.env.example`](./.env.example). Highlights:
 
 | Variable | Secret | Notes |
 |---|---|---|

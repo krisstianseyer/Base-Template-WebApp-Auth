@@ -65,10 +65,25 @@ export function renderEmail<N extends TemplateName>(
   return fn(data);
 }
 
+/**
+ * Escapes a value for interpolation into email HTML. Usernames and emails are
+ * already charset-constrained by `shared/validation`, so this is defence in
+ * depth rather than a live hole — but the shell must not depend on that holding
+ * forever.
+ */
+export function esc(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 /** Shared HTML shell so templates stay small and consistent. */
 export function layout(title: string, bodyHtml: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>${title}</title></head>
+<title>${esc(title)}</title></head>
 <body style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f4f4f7;margin:0;padding:24px;color:#1a1a2e">
 <div style="max-width:520px;margin:0 auto;background:#fff;border-radius:12px;padding:32px">
 ${bodyHtml}
@@ -78,6 +93,6 @@ ${bodyHtml}
 }
 
 export function button(url: string, label: string): string {
-  return `<p><a href="${url}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px">${label}</a></p>
-<p style="font-size:13px;color:#666">Or paste this link: <br>${url}</p>`;
+  return `<p><a href="${esc(url)}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px">${esc(label)}</a></p>
+<p style="font-size:13px;color:#666">Or paste this link: <br>${esc(url)}</p>`;
 }

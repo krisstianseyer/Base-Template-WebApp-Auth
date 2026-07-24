@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { users } from '../../db/schema/index';
 import { parse } from '../../lib/validate';
 import { hashPassword, verifyPassword } from '../../lib/password';
+import { isPasswordBreached } from '../../lib/password-breach';
 import { AppError, GENERIC_AUTH_ERROR, badRequest, forbidden } from '../../lib/errors';
 
 const loginSchema = z.object({
@@ -16,6 +17,7 @@ const changePwSchema = z.object({
   currentPassword: z.string().min(1),
   newPassword: z.string().min(12).max(1024),
 });
+const webauthnFinishSchema = z.object({ response: z.record(z.unknown()) });
 const challengeSchema = z.object({
   method: z.enum(['totp', 'webauthn', 'recovery']),
   code: z.string().optional(),
@@ -73,7 +75,8 @@ export async function registerAdminAuthRoutes(app: FastifyInstance): Promise<voi
       ok = await app.services.mfa.finishWebauthnAuthentication(
         pending.userId,
         pending.webauthnChallenge,
-        body.response as never
+        body.response as never,
+        'admin'
       );
     }
     if (!ok) {
@@ -96,7 +99,7 @@ export async function registerAdminAuthRoutes(app: FastifyInstance): Promise<voi
 
   app.post('/auth/webauthn/challenge', { config: SENSITIVE }, async (req, reply) => {
     const pending = await app.getPending(req);
-    const options = await app.services.mfa.beginWebauthnAuthentication(pending.userId);
+    const options = await app.services.mfa.beginWebauthnAuthentication(pending.userId, 'admin');
     await app.services.mfa.setPendingChallenge(pending.id, options.challenge);
     return reply.send({ options });
   });
@@ -124,16 +127,79 @@ export async function registerAdminAuthRoutes(app: FastifyInstance): Promise<voi
     if (!auth.user.passwordHash || !(await verifyPassword(auth.user.passwordHash, body.currentPassword))) {
       throw forbidden('Current password is incorrect');
     }
+    // Same breach screening the public flow applies — an admin credential is the
+    // last one that should be allowed to be a known-compromised password.
+    if (app.config.HIBP_CHECK_ENABLED) {
+      const { breached } = await isPasswordBreached(body.newPassword, req.log);
+      if (breached) throw badRequest('password_breached', 'That password appears in known breaches');
+    }
     await app.db
       .update(users)
       .set({ passwordHash: await hashPassword(body.newPassword), mustChangePassword: false })
       .where(eq(users.id, auth.user.id));
+    // A password change is the standard response to a suspected compromise, so
+    // every other admin session must die with it. The current one survives so the
+    // forced onboarding flow can continue straight into MFA enrollment.
+    await app.services.session.revokeAll(auth.user.id, { exceptId: auth.session.id });
     await app.services.audit.record({
       actorUserId: auth.user.id,
       actorType: 'admin',
       action: 'admin.password_changed',
       targetType: 'user',
       targetId: auth.user.id,
+    });
+    return reply.send({ ok: true });
+  });
+
+  // --- Step-up re-verification ----------------------------------------------
+  // `requireAdmin` refuses mutations once the session's proven factor goes
+  // stale; these two routes are how it gets refreshed without logging out. They
+  // sit on requireAdminSession, not requireAdmin, or re-verifying would itself
+  // need a fresh verification.
+  app.post('/auth/step-up/webauthn/challenge', { config: SENSITIVE }, async (req, reply) => {
+    const auth = app.requireAdminSession(req);
+    const options = await app.services.mfa.beginWebauthnAuthentication(auth.user.id, 'admin');
+    await app.startMfaChallenge(req, reply, auth.user.id, 'admin');
+    const pending = await app.getPending(req);
+    await app.services.mfa.setPendingChallenge(pending.id, options.challenge);
+    return reply.send({ options });
+  });
+
+  app.post('/auth/step-up', { config: SENSITIVE }, async (req, reply) => {
+    const auth = app.requireAdminSession(req);
+    const body = parse(challengeSchema, req.body);
+    let ok = false;
+    if (body.method === 'totp' && body.code) {
+      ok = await app.services.mfa.verifyTotp(auth.user.id, body.code);
+    } else if (body.method === 'recovery' && body.code) {
+      ok = await app.services.mfa.verifyRecoveryCode(auth.user.id, body.code);
+    } else if (body.method === 'webauthn' && body.response) {
+      const pending = await app.getPending(req);
+      await app.services.mfa.assertPendingNotLocked(pending);
+      if (pending.userId !== auth.user.id) throw forbidden('Challenge does not match this session');
+      if (!pending.webauthnChallenge) throw badRequest('no_challenge', 'No WebAuthn challenge in progress');
+      ok = await app.services.mfa.finishWebauthnAuthentication(
+        auth.user.id,
+        pending.webauthnChallenge,
+        body.response as never,
+        'admin'
+      );
+      if (ok) {
+        await app.services.mfa.consumePendingToken(pending.id);
+        app.clearMfaChallenge(reply);
+      } else {
+        await app.services.mfa.registerFailedPendingAttempt(pending.id);
+      }
+    }
+    if (!ok) throw new AppError(401, 'invalid_credentials', GENERIC_AUTH_ERROR);
+    await app.services.session.markMfaVerified(auth.session.id);
+    await app.services.audit.record({
+      actorUserId: auth.user.id,
+      actorType: 'admin',
+      action: 'admin.step_up',
+      targetType: 'user',
+      targetId: auth.user.id,
+      ip: req.ip,
     });
     return reply.send({ ok: true });
   });
@@ -150,13 +216,16 @@ export async function registerAdminAuthRoutes(app: FastifyInstance): Promise<voi
     const body = parse(totpConfirmSchema, req.body);
     const ok = await app.services.mfa.confirmTotpEnrollment(auth.user.id, body.code);
     if (!ok) throw badRequest('invalid_code', 'That code did not match');
+    // Enrolling proves the factor, so the session starts its step-up window here
+    // — otherwise a freshly onboarded admin is locked out of every mutation.
+    await app.services.session.markMfaVerified(auth.session.id);
     const recovery = await app.services.mfa.generateRecoveryCodes(auth.user.id);
     return reply.send({ ok: true, recoveryCodes: recovery });
   });
 
   app.post('/auth/mfa/webauthn/begin', async (req, reply) => {
     const auth = app.requireAdminSession(req);
-    const options = await app.services.mfa.beginWebauthnRegistration(auth.user.id, auth.user.username);
+    const options = await app.services.mfa.beginWebauthnRegistration(auth.user.id, auth.user.username, 'admin');
     // Stash challenge on a pending token so /finish can verify it.
     await app.startMfaChallenge(req, reply, auth.user.id, 'admin');
     const pending = await app.getPending(req);
@@ -167,13 +236,17 @@ export async function registerAdminAuthRoutes(app: FastifyInstance): Promise<voi
   app.post('/auth/mfa/webauthn/finish', async (req, reply) => {
     const auth = app.requireAdminSession(req);
     const pending = await app.getPending(req);
+    const body = parse(webauthnFinishSchema, req.body);
     const ok = await app.services.mfa.finishWebauthnRegistration(
       auth.user.id,
       pending.webauthnChallenge ?? '',
-      (req.body as { response: unknown }).response as never
+      body.response as never,
+      undefined,
+      'admin'
     );
     if (!ok) throw badRequest('invalid_response', 'WebAuthn registration failed');
     await app.services.mfa.consumePendingToken(pending.id);
+    await app.services.session.markMfaVerified(auth.session.id);
     const recovery = await app.services.mfa.generateRecoveryCodes(auth.user.id);
     return reply.send({ ok: true, recoveryCodes: recovery });
   });

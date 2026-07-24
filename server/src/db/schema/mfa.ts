@@ -16,6 +16,9 @@ export const mfaEnrollments = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     type: text('type', { enum: mfaType }).notNull(),
     totpSecretEnc: text('totp_secret_enc'),
+    // Highest TOTP counter already spent, so a code can't be replayed inside its
+    // validity window. Null until the first successful verification.
+    lastUsedStep: integer('last_used_step'),
     verifiedAt: tstz('verified_at'),
     createdAt: createdAt(),
   },

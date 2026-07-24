@@ -15,19 +15,27 @@ export const SETTING_DEFAULTS = {
 
 export type SettingKey = keyof typeof SETTING_DEFAULTS;
 
+// Settings changed on one instance were invisible to every other instance for
+// the process lifetime, which for `maintenance_mode` and `lockout_threshold`
+// means a security control that reads as applied but isn't.
+// ponytail: a TTL, not pub/sub invalidation — 30s of staleness on an admin knob
+// costs nothing, and there's no cache-bus to maintain.
+const CACHE_TTL_MS = 30_000;
+
 export function createSettingsService(db: Database) {
-  const cache = new Map<string, unknown>();
+  const cache = new Map<string, { value: unknown; expiresAt: number }>();
 
   return {
     async get<K extends SettingKey>(key: K): Promise<(typeof SETTING_DEFAULTS)[K]> {
-      if (cache.has(key)) return cache.get(key) as (typeof SETTING_DEFAULTS)[K];
+      const hit = cache.get(key);
+      if (hit && hit.expiresAt > Date.now()) return hit.value as (typeof SETTING_DEFAULTS)[K];
       const row = await db
         .select({ value: appSettings.value })
         .from(appSettings)
         .where(eq(appSettings.key, key))
         .limit(1);
       const value = (row[0]?.value ?? SETTING_DEFAULTS[key]) as (typeof SETTING_DEFAULTS)[K];
-      cache.set(key, value);
+      cache.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
       return value;
     },
 
@@ -36,7 +44,7 @@ export function createSettingsService(db: Database) {
         .insert(appSettings)
         .values({ key, value })
         .onConflictDoUpdate({ target: appSettings.key, set: { value, updatedAt: new Date() } });
-      cache.set(key, value);
+      cache.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
     },
 
     clearCache() {

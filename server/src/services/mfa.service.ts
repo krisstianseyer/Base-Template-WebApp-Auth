@@ -1,4 +1,4 @@
-import { and, eq, isNull, gt, sql } from 'drizzle-orm';
+import { and, eq, isNull, gt, lt, or, sql } from 'drizzle-orm';
 import * as OTPAuth from 'otpauth';
 import {
   generateRegistrationOptions,
@@ -37,6 +37,7 @@ import type { AuditService } from './audit.service';
 
 export type MfaType = 'totp' | 'webauthn' | 'email_otp';
 export type OtpPurpose = 'login' | 'step_up';
+export type SessionKind = 'public' | 'admin';
 
 export interface MfaDeps {
   db: Database;
@@ -45,13 +46,25 @@ export interface MfaDeps {
   audit: AuditService;
 }
 
+const TOTP_PERIOD = 30; // seconds per step
 const TOTP_WINDOW = 1; // ±1 step (~30s) drift tolerance.
 const MAX_PENDING_ATTEMPTS = 5;
 
 export function createMfaService(deps: MfaDeps) {
   const { db, config, email, audit } = deps;
-  const rpID = config.appOrigin.hostname;
   const rpName = 'Auth Template';
+  const totpLabel = config.appOrigin.hostname;
+
+  /**
+   * WebAuthn credentials are bound to the relying party ID, which must be the
+   * host the browser is actually on. The admin control plane lives on its own
+   * host, so registering/authenticating there against the public origin fails
+   * outright — pick the relying party from the namespace the request came in on.
+   */
+  function relyingParty(kind: SessionKind) {
+    const origin = kind === 'admin' ? config.adminOrigin : config.appOrigin;
+    return { rpID: origin.hostname, expectedOrigin: origin.origin };
+  }
 
   async function enrolledMethods(userId: string): Promise<MfaType[]> {
     const methods = new Set<MfaType>();
@@ -127,10 +140,10 @@ export function createMfaService(deps: MfaDeps) {
   function newTotp(secret?: OTPAuth.Secret) {
     return new OTPAuth.TOTP({
       issuer: rpName,
-      label: rpID,
+      label: totpLabel,
       algorithm: 'SHA1',
       digits: 6,
-      period: 30,
+      period: TOTP_PERIOD,
       secret: secret ?? new OTPAuth.Secret({ size: 20 }),
     });
   }
@@ -152,10 +165,16 @@ export function createMfaService(deps: MfaDeps) {
     return { secret, otpauthUri: uri };
   }
 
-  function verifyTotpCode(secretBase32: string, code: string): boolean {
+  /** Absolute TOTP counter the code belongs to, or null if it doesn't validate. */
+  function totpStep(secretBase32: string, code: string): number | null {
     const totp = newTotp(OTPAuth.Secret.fromBase32(secretBase32));
     const delta = totp.validate({ token: code, window: TOTP_WINDOW });
-    return delta !== null;
+    if (delta === null) return null;
+    return Math.floor(Date.now() / 1000 / TOTP_PERIOD) + delta;
+  }
+
+  function verifyTotpCode(secretBase32: string, code: string): boolean {
+    return totpStep(secretBase32, code) !== null;
   }
 
   async function confirmTotpEnrollment(userId: string, code: string): Promise<boolean> {
@@ -179,7 +198,23 @@ export function createMfaService(deps: MfaDeps) {
       .where(and(eq(mfaEnrollments.userId, userId), eq(mfaEnrollments.type, 'totp'), gt(mfaEnrollments.verifiedAt, new Date(0))))
       .limit(1);
     if (!enr?.totpSecretEnc) return false;
-    return verifyTotpCode(decryptSecret(enr.totpSecretEnc, config.TOTP_ENC_KEY), code);
+    const step = totpStep(decryptSecret(enr.totpSecretEnc, config.TOTP_ENC_KEY), code);
+    if (step === null) return false;
+    // Make codes single-use. Without this, a code observed by a phishing proxy
+    // or over a shoulder stays replayable for the whole validity window (~90s
+    // with the ±1 step drift tolerance). The conditional UPDATE is the guard
+    // itself, so two concurrent submissions of the same code can't both win.
+    const claimed = await db
+      .update(mfaEnrollments)
+      .set({ lastUsedStep: step })
+      .where(
+        and(
+          eq(mfaEnrollments.id, enr.id),
+          or(isNull(mfaEnrollments.lastUsedStep), lt(mfaEnrollments.lastUsedStep, step))
+        )
+      )
+      .returning({ id: mfaEnrollments.id });
+    return claimed.length > 0;
   }
 
   // --- Email OTP -----------------------------------------------------------
@@ -289,14 +324,18 @@ export function createMfaService(deps: MfaDeps) {
   }
 
   // --- WebAuthn ------------------------------------------------------------
-  async function beginWebauthnRegistration(userId: string, username: string) {
+  async function beginWebauthnRegistration(
+    userId: string,
+    username: string,
+    kind: SessionKind = 'public'
+  ) {
     const existing = await db
       .select({ credentialId: webauthnCredentials.credentialId })
       .from(webauthnCredentials)
       .where(eq(webauthnCredentials.userId, userId));
     const options = await generateRegistrationOptions({
       rpName,
-      rpID,
+      rpID: relyingParty(kind).rpID,
       userName: username,
       userID: new TextEncoder().encode(userId),
       attestationType: 'none',
@@ -310,13 +349,15 @@ export function createMfaService(deps: MfaDeps) {
     userId: string,
     expectedChallenge: string,
     response: RegistrationResponseJSON,
-    nickname?: string
+    nickname?: string,
+    kind: SessionKind = 'public'
   ): Promise<boolean> {
+    const rp = relyingParty(kind);
     const verification = await verifyRegistrationResponse({
       response,
       expectedChallenge,
-      expectedOrigin: config.appOrigin.origin,
-      expectedRPID: rpID,
+      expectedOrigin: rp.expectedOrigin,
+      expectedRPID: rp.rpID,
     });
     if (!verification.verified || !verification.registrationInfo) return false;
     const { credential } = verification.registrationInfo;
@@ -332,10 +373,10 @@ export function createMfaService(deps: MfaDeps) {
     return true;
   }
 
-  async function beginWebauthnAuthentication(userId: string) {
+  async function beginWebauthnAuthentication(userId: string, kind: SessionKind = 'public') {
     const creds = await db.select().from(webauthnCredentials).where(eq(webauthnCredentials.userId, userId));
     const options = await generateAuthenticationOptions({
-      rpID,
+      rpID: relyingParty(kind).rpID,
       allowCredentials: creds.map((c) => ({ id: c.credentialId })),
       userVerification: 'preferred',
     });
@@ -345,8 +386,10 @@ export function createMfaService(deps: MfaDeps) {
   async function finishWebauthnAuthentication(
     userId: string,
     expectedChallenge: string,
-    response: AuthenticationResponseJSON
+    response: AuthenticationResponseJSON,
+    kind: SessionKind = 'public'
   ): Promise<boolean> {
+    const rp = relyingParty(kind);
     const [cred] = await db
       .select()
       .from(webauthnCredentials)
@@ -356,8 +399,8 @@ export function createMfaService(deps: MfaDeps) {
     const verification = await verifyAuthenticationResponse({
       response,
       expectedChallenge,
-      expectedOrigin: config.appOrigin.origin,
-      expectedRPID: rpID,
+      expectedOrigin: rp.expectedOrigin,
+      expectedRPID: rp.rpID,
       credential: {
         id: cred.credentialId,
         publicKey: new Uint8Array(Buffer.from(cred.publicKey, 'base64url')),

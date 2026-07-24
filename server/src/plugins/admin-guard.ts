@@ -1,7 +1,11 @@
 import fp from 'fastify-plugin';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { forbidden, unauthorized } from '../lib/errors';
+import { AppError, forbidden, unauthorized } from '../lib/errors';
 import type { AuthContext } from './session';
+
+const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+// ponytail: one flat window for every mutation, not per-action risk tiers.
+const STEP_UP_MAX_AGE_MS = 15 * 60 * 1000;
 
 /**
  * Admin authorization gates. Layered on top of the admin-namespace session
@@ -12,7 +16,8 @@ import type { AuthContext } from './session';
  *    by the password-change and MFA-enrollment routes.
  *  - requireAdmin: the full gate for every other admin route. Refuses until the
  *    admin has cleared the forced password change AND enrolled a strong factor
- *    (TOTP or WebAuthn — email OTP is never an admin factor, decision §12.1).
+ *    (TOTP or WebAuthn — email OTP is never an admin factor, decision §12.1),
+ *    and additionally requires a recently proven factor for any mutation.
  */
 export const adminGuard = fp(async function adminGuard(app: FastifyInstance) {
   app.decorate('requireAdminSession', function requireAdminSession(req: FastifyRequest): AuthContext {
@@ -30,6 +35,15 @@ export const adminGuard = fp(async function adminGuard(app: FastifyInstance) {
     const strong = methods.filter((m) => m === 'totp' || m === 'webauthn');
     if (strong.length === 0) {
       throw forbidden('MFA enrollment required before continuing');
+    }
+    // Step-up: a stolen admin session cookie is worth far less if it can only
+    // read. Every state change needs a factor proven recently, refreshed via
+    // POST /admin/api/auth/step-up. Reads stay open for the session's lifetime.
+    if (!READ_METHODS.has(req.method)) {
+      const verifiedAt = auth.session.mfaVerifiedAt?.getTime() ?? 0;
+      if (Date.now() - verifiedAt > STEP_UP_MAX_AGE_MS) {
+        throw new AppError(403, 'mfa_stale', 'Re-verify your second factor to continue');
+      }
     }
     return auth;
   });

@@ -35,6 +35,9 @@ export interface UserDeps {
   log: FastifyBaseLogger;
 }
 
+// ponytail: flat cap, not a plan-tier setting — nobody legitimately needs more.
+const MAX_EMAILS_PER_USER = 5;
+
 export function createUserService(deps: UserDeps) {
   const { db, config, email, audit, session, settings, auth, log } = deps;
 
@@ -54,6 +57,17 @@ export function createUserService(deps: UserDeps) {
       const emailNorm = rawEmail.toLowerCase();
       // Generic failure whether taken by this user or verified elsewhere.
       const genericFail = () => conflict('email_unavailable', 'That email cannot be added');
+
+      // Each add sends mail to an address the account holder chose, so an
+      // uncapped list turns the account into a free relay for spamming third
+      // parties. The cap bounds it; the per-route rate limit bounds the speed.
+      const [{ count: emailCount } = { count: 0 }] = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(userEmails)
+        .where(eq(userEmails.userId, userId));
+      if (emailCount >= MAX_EMAILS_PER_USER) {
+        throw badRequest('email_limit', `At most ${MAX_EMAILS_PER_USER} emails per account`);
+      }
 
       const mine = await db
         .select({ id: userEmails.id, isVerified: userEmails.isVerified })
