@@ -151,4 +151,22 @@ describe.skipIf(!dbUp)('account settings (needs Postgres: docker compose up -d)'
     const res = await t.app.inject({ method: 'GET', url: '/api/account/emails', headers: headers() });
     expect(res.statusCode).toBe(401);
   });
+
+  it('rejects a non-uuid :id with 400 rather than letting Postgres raise a 500', async () => {
+    const u = await registerVerifyLogin(t);
+    for (const url of [
+      '/api/account/sessions/not-a-uuid',
+      '/api/account/emails/not-a-uuid',
+      '/api/account/mfa/webauthn/not-a-uuid',
+    ]) {
+      const res = await t.app.inject({
+        method: 'DELETE',
+        url,
+        headers: headers(u.cookie),
+        payload: { password: u.password },
+      });
+      expect(res.statusCode, url).toBe(400);
+      expect(res.json().error, url).toBe('validation_error');
+    }
+  });
 });

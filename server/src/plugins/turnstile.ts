@@ -24,7 +24,14 @@ export const turnstile = fp(async function turnstile(app: FastifyInstance) {
 
     let ok = false;
     try {
-      const res = await fetch(SITEVERIFY_URL, { method: 'POST', body: form });
+      // Node's fetch has no default timeout: without this a hung siteverify
+      // holds the connection open on register/login/forgot-password, the three
+      // routes an attacker is already hammering. Fail closed instead.
+      const res = await fetch(SITEVERIFY_URL, {
+        method: 'POST',
+        body: form,
+        signal: AbortSignal.timeout(5000),
+      });
       const data = (await res.json()) as { success: boolean };
       ok = data.success === true;
     } catch (err) {

@@ -38,6 +38,8 @@ export async function registerBillingRoutes(app: FastifyInstance): Promise<void>
     return reply.send({ subscription: summary });
   });
 
+  // Verified-email enforcement for checkout lives in billing.service (400
+  // email_unverified), alongside the customer lookup that needs the address.
   app.post('/billing/checkout', { config: { rateLimit: { max: 20, timeWindow: 60_000 } } }, async (req, reply) => {
     const auth = app.authenticate(req);
     const body = parse(checkoutSchema, req.body);

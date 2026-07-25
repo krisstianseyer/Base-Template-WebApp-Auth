@@ -6,7 +6,7 @@ import {
   changePasswordSchema,
 } from '@auth-template/shared';
 import type { EmailEntry, SessionEntry } from '@auth-template/shared';
-import { parse } from '../../lib/validate';
+import { parse, idParamSchema } from '../../lib/validate';
 import { serializeUser } from './serializers';
 
 const SENSITIVE = { rateLimit: { max: 20, timeWindow: 60_000 } };
@@ -36,14 +36,14 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
 
   app.delete('/account/emails/:id', async (req, reply) => {
     const auth = await app.requireStepUp(req);
-    const { id } = req.params as { id: string };
+    const { id } = parse(idParamSchema, req.params);
     await app.services.user.removeEmail(auth.user.id, id);
     return reply.send({ ok: true });
   });
 
   app.post('/account/emails/:id/primary', async (req, reply) => {
     const auth = await app.requireStepUp(req);
-    const { id } = req.params as { id: string };
+    const { id } = parse(idParamSchema, req.params);
     await app.services.user.setPrimaryEmail(auth.user.id, id);
     return reply.send({ ok: true });
   });
@@ -83,7 +83,7 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
 
   app.delete('/account/sessions/:id', async (req, reply) => {
     const auth = app.authenticate(req);
-    const { id } = req.params as { id: string };
+    const { id } = parse(idParamSchema, req.params);
     const own = await app.services.session.listActive(auth.user.id, 'public');
     if (!own.some((s) => s.id === id)) return reply.code(404).send({ error: 'not_found', message: 'Not found' });
     await app.services.session.revoke(id);

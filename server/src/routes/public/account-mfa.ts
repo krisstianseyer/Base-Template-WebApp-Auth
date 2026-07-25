@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { and, eq, gt } from 'drizzle-orm';
 import { z } from 'zod';
-import { parse } from '../../lib/validate';
+import { parse, idParamSchema } from '../../lib/validate';
 import { badRequest } from '../../lib/errors';
 import { signValue, unsignValue } from '../../lib/crypto';
 import {
@@ -174,7 +174,7 @@ export async function registerAccountMfaRoutes(app: FastifyInstance): Promise<vo
 
   app.delete('/account/mfa/webauthn/:id', async (req, reply) => {
     const auth = await app.requireStepUp(req);
-    const { id } = req.params as { id: string };
+    const { id } = parse(idParamSchema, req.params);
     await app.db
       .delete(webauthnCredentials)
       .where(and(eq(webauthnCredentials.id, id), eq(webauthnCredentials.userId, auth.user.id)));
