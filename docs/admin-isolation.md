@@ -26,7 +26,8 @@ but is isolated by host, cookie namespace, network gate, and RBAC. Two Vite SPAs
    last 15 minutes. `POST /admin/api/auth/step-up` (TOTP, recovery code, or
    WebAuthn via `/auth/step-up/webauthn/challenge`) refreshes the window; a
    stale one returns `403 mfa_stale`. A stolen admin cookie is therefore
-   read-only. CLI actions are unaffected — they have no session.
+   read-only. CLI actions are unaffected — they have no session. The public
+   namespace has the equivalent pair at `POST /api/account/step-up`.
 5. **Stricter limits & CSP**: admin scope gets tighter rate limits and (in
    deployment) a stricter per-host CSP. Admin expiries: 30 min idle / 12 h absolute.
 6. **Network gate** in front of `admin.<domain>`.

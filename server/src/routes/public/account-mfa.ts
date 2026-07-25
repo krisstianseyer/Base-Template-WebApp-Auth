@@ -14,9 +14,67 @@ import type { MfaStatus } from '@auth-template/shared';
 
 const REG_COOKIE = 'webauthn_reg';
 
+// Step-up verifies a factor, so it gets the same tight budget as login.
+const SENSITIVE = { rateLimit: { max: 10, timeWindow: 60_000 } };
+
+const stepUpSchema = z.object({
+  method: z.enum(['totp', 'email_otp', 'recovery', 'webauthn']),
+  code: z.string().optional(),
+  response: z.record(z.unknown()).optional(),
+});
+
 /** Authenticated MFA enrollment/management. All mutations require step-up. */
 export async function registerAccountMfaRoutes(app: FastifyInstance): Promise<void> {
   const regSecret = app.config.SESSION_SECRET_PUBLIC;
+
+  // Re-establish step-up freshness mid-session. Without this, the window simply
+  // expires and every step-up-gated route 403s for the rest of the session —
+  // /auth/mfa/verify can't help, it needs a login-issued pending token.
+  app.post('/account/step-up/challenge', { config: SENSITIVE }, async (req, reply) => {
+    const auth = app.authenticate(req);
+    const body = parse(z.object({ method: z.enum(['email_otp', 'webauthn']) }), req.body);
+    if (body.method === 'email_otp') {
+      await app.services.mfa.sendEmailOtp(auth.user.id, 'step_up');
+      return reply.send({ ok: true });
+    }
+    const options = await app.services.mfa.beginWebauthnAuthentication(auth.user.id);
+    await app.startMfaChallenge(req, reply, auth.user.id, 'public');
+    const pending = await app.getPending(req);
+    await app.services.mfa.setPendingChallenge(pending.id, options.challenge);
+    return reply.send({ options });
+  });
+
+  app.post('/account/step-up', { config: SENSITIVE }, async (req, reply) => {
+    const auth = app.authenticate(req);
+    const body = parse(stepUpSchema, req.body);
+    let ok = false;
+    if (body.method === 'totp' && body.code) {
+      ok = await app.services.mfa.verifyTotp(auth.user.id, body.code);
+    } else if (body.method === 'email_otp' && body.code) {
+      ok = await app.services.mfa.verifyEmailOtp(auth.user.id, body.code, 'step_up');
+    } else if (body.method === 'recovery' && body.code) {
+      ok = await app.services.mfa.verifyRecoveryCode(auth.user.id, body.code);
+    } else if (body.method === 'webauthn' && body.response) {
+      const pending = await app.getPending(req);
+      await app.services.mfa.assertPendingNotLocked(pending);
+      if (pending.userId !== auth.user.id) throw badRequest('mfa_failed', 'Verification failed');
+      if (!pending.webauthnChallenge) throw badRequest('no_challenge', 'No WebAuthn challenge in progress');
+      ok = await app.services.mfa.finishWebauthnAuthentication(
+        auth.user.id,
+        pending.webauthnChallenge,
+        body.response as never
+      );
+      if (ok) {
+        await app.services.mfa.consumePendingToken(pending.id);
+        app.clearMfaChallenge(reply);
+      } else {
+        await app.services.mfa.registerFailedPendingAttempt(pending.id);
+      }
+    }
+    if (!ok) throw badRequest('mfa_failed', 'Verification failed');
+    await app.services.session.markMfaVerified(auth.session.id);
+    return reply.send({ ok: true });
+  });
 
   app.get('/account/mfa', async (req, reply) => {
     const auth = app.authenticate(req);
