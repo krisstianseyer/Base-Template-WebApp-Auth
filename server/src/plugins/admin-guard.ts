@@ -47,11 +47,35 @@ export const adminGuard = fp(async function adminGuard(app: FastifyInstance) {
     }
     return auth;
   });
+
+  /**
+   * Guard for the MFA *enrollment* routes. Confirming an enrollment stamps the
+   * step-up window, so a plain session check here would let a stolen admin
+   * cookie enroll an attacker-controlled factor and mint its own step-up —
+   * defeating `requireAdmin` entirely. First-factor onboarding stays open (an
+   * admin with nothing enrolled has no way to prove anything); adding a further
+   * factor needs a recently proven one, which is what the public tree already
+   * does via `requireStepUp`.
+   */
+  app.decorate(
+    'requireAdminEnroll',
+    async function requireAdminEnroll(req: FastifyRequest): Promise<AuthContext> {
+      const auth = app.requireAdminSession(req);
+      const methods = await app.services.mfa.enrolledMethods(auth.user.id);
+      if (methods.length === 0) return auth;
+      const verifiedAt = auth.session.mfaVerifiedAt?.getTime() ?? 0;
+      if (Date.now() - verifiedAt > STEP_UP_MAX_AGE_MS) {
+        throw new AppError(403, 'mfa_stale', 'Re-verify your second factor to continue');
+      }
+      return auth;
+    }
+  );
 });
 
 declare module 'fastify' {
   interface FastifyInstance {
     requireAdminSession(req: FastifyRequest): AuthContext;
     requireAdmin(req: FastifyRequest): Promise<AuthContext>;
+    requireAdminEnroll(req: FastifyRequest): Promise<AuthContext>;
   }
 }

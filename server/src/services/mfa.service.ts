@@ -88,17 +88,20 @@ export function createMfaService(deps: MfaDeps) {
     kind: 'public' | 'admin';
     ip?: string | null;
     userAgent?: string | null;
-  }): Promise<string> {
+  }): Promise<{ token: string; id: string }> {
     const token = generateToken(32);
-    await db.insert(mfaPendingTokens).values({
-      userId: input.userId,
-      tokenHash: hashToken(token),
-      kind: input.kind,
-      expiresAt: new Date(Date.now() + LIFETIMES.mfaPending),
-      ip: input.ip ?? null,
-      userAgent: input.userAgent ?? null,
-    });
-    return token;
+    const [row] = await db
+      .insert(mfaPendingTokens)
+      .values({
+        userId: input.userId,
+        tokenHash: hashToken(token),
+        kind: input.kind,
+        expiresAt: new Date(Date.now() + LIFETIMES.mfaPending),
+        ip: input.ip ?? null,
+        userAgent: input.userAgent ?? null,
+      })
+      .returning({ id: mfaPendingTokens.id });
+    return { token, id: row!.id };
   }
 
   async function resolvePendingToken(token: string, kind: 'public' | 'admin') {

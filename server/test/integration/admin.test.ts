@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
+import * as OTPAuth from 'otpauth';
 import type { Stripe } from '../../src/lib/stripe';
-import { users } from '../../src/db/schema/index';
+import { sessions, users } from '../../src/db/schema/index';
 import {
   createTestApp,
   resetDatabase,
@@ -83,6 +84,39 @@ describe.skipIf(!dbUp)('admin isolation + forced onboarding (needs Postgres)', (
     const begin = await adminReq(t, 'POST', '/auth/mfa/totp/begin', cookie);
     expect(begin.statusCode).toBe(200);
     expect(begin.json().secret).toBeTruthy();
+
+    // Starting a WebAuthn enrollment must work on the first call. It used to
+    // read back the pending cookie it had just set on the reply, which is never
+    // on the same request — so this 401'd every time.
+    const firstWebauthn = await adminReq(t, 'POST', '/auth/mfa/webauthn/begin', cookie);
+    expect(firstWebauthn.statusCode).toBe(200);
+    expect(firstWebauthn.json().options.challenge).toBeTruthy();
+
+    // Finish that first enrollment.
+    const totp = new OTPAuth.TOTP({
+      secret: OTPAuth.Secret.fromBase32(begin.json().secret as string),
+      digits: 6,
+      period: 30,
+    });
+    const confirm = await adminReq(t, 'POST', '/auth/mfa/totp/confirm', cookie, {
+      code: totp.generate(),
+    });
+    expect(confirm.statusCode).toBe(200);
+
+    // Stolen-cookie case: session still valid, but no factor proven recently.
+    // Enrollment must now be gated too — otherwise the holder enrolls their own
+    // factor, which stamps the step-up window and unlocks every admin mutation.
+    await t.db
+      .update(sessions)
+      .set({ mfaVerifiedAt: new Date(Date.now() - 30 * 60_000) })
+      .where(eq(sessions.kind, 'admin'));
+
+    const reEnroll = await adminReq(t, 'POST', '/auth/mfa/totp/begin', cookie);
+    expect(reEnroll.statusCode).toBe(403);
+    expect(reEnroll.json().error).toBe('mfa_stale');
+
+    const webauthnEnroll = await adminReq(t, 'POST', '/auth/mfa/webauthn/begin', cookie);
+    expect(webauthnEnroll.statusCode).toBe(403);
   });
 
   it('a regular user cannot authenticate on the admin host', async () => {

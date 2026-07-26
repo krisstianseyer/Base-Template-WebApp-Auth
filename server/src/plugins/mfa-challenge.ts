@@ -36,8 +36,8 @@ export const mfaChallengePlugin = fp<MfaChallengePluginOptions>(async function m
       reply: FastifyReply,
       userId: string,
       challengeKind: SessionKind
-    ): Promise<void> {
-      const token = await app.services.mfa.createPendingToken({
+    ): Promise<string> {
+      const { token, id } = await app.services.mfa.createPendingToken({
         userId,
         kind: challengeKind,
         ip: req.ip,
@@ -50,6 +50,10 @@ export const mfaChallengePlugin = fp<MfaChallengePluginOptions>(async function m
         path: '/',
         maxAge: Math.floor(LIFETIMES.mfaPending / 1000),
       });
+      // Returned so a caller that needs the row it just created can use it
+      // directly. Reading it back with getPending() cannot work: the cookie was
+      // set on the reply, so it is not on this request.
+      return id;
     }
   );
 
@@ -76,7 +80,7 @@ declare module 'fastify' {
       reply: FastifyReply,
       userId: string,
       challengeKind: SessionKind
-    ): Promise<void>;
+    ): Promise<string>;
     getPending(req: FastifyRequest): Promise<import('../db/schema/index').MfaPendingToken>;
     clearMfaChallenge(reply: FastifyReply): void;
   }

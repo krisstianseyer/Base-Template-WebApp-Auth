@@ -38,9 +38,8 @@ export async function registerAccountMfaRoutes(app: FastifyInstance): Promise<vo
       return reply.send({ ok: true });
     }
     const options = await app.services.mfa.beginWebauthnAuthentication(auth.user.id);
-    await app.startMfaChallenge(req, reply, auth.user.id, 'public');
-    const pending = await app.getPending(req);
-    await app.services.mfa.setPendingChallenge(pending.id, options.challenge);
+    const pendingId = await app.startMfaChallenge(req, reply, auth.user.id, 'public');
+    await app.services.mfa.setPendingChallenge(pendingId, options.challenge);
     return reply.send({ options });
   });
 

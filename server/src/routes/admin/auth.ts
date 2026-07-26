@@ -159,9 +159,8 @@ export async function registerAdminAuthRoutes(app: FastifyInstance): Promise<voi
   app.post('/auth/step-up/webauthn/challenge', { config: SENSITIVE }, async (req, reply) => {
     const auth = app.requireAdminSession(req);
     const options = await app.services.mfa.beginWebauthnAuthentication(auth.user.id, 'admin');
-    await app.startMfaChallenge(req, reply, auth.user.id, 'admin');
-    const pending = await app.getPending(req);
-    await app.services.mfa.setPendingChallenge(pending.id, options.challenge);
+    const pendingId = await app.startMfaChallenge(req, reply, auth.user.id, 'admin');
+    await app.services.mfa.setPendingChallenge(pendingId, options.challenge);
     return reply.send({ options });
   });
 
@@ -206,13 +205,13 @@ export async function registerAdminAuthRoutes(app: FastifyInstance): Promise<voi
 
   // --- MFA enrollment (TOTP + WebAuthn only) --------------------------------
   app.post('/auth/mfa/totp/begin', async (req, reply) => {
-    const auth = app.requireAdminSession(req);
+    const auth = await app.requireAdminEnroll(req);
     const result = await app.services.mfa.beginTotpEnrollment(auth.user.id, auth.user.username);
     return reply.send(result);
   });
 
   app.post('/auth/mfa/totp/confirm', async (req, reply) => {
-    const auth = app.requireAdminSession(req);
+    const auth = await app.requireAdminEnroll(req);
     const body = parse(totpConfirmSchema, req.body);
     const ok = await app.services.mfa.confirmTotpEnrollment(auth.user.id, body.code);
     if (!ok) throw badRequest('invalid_code', 'That code did not match');
@@ -224,22 +223,28 @@ export async function registerAdminAuthRoutes(app: FastifyInstance): Promise<voi
   });
 
   app.post('/auth/mfa/webauthn/begin', async (req, reply) => {
-    const auth = app.requireAdminSession(req);
+    const auth = await app.requireAdminEnroll(req);
     const options = await app.services.mfa.beginWebauthnRegistration(auth.user.id, auth.user.username, 'admin');
-    // Stash challenge on a pending token so /finish can verify it.
-    await app.startMfaChallenge(req, reply, auth.user.id, 'admin');
-    const pending = await app.getPending(req);
-    await app.services.mfa.setPendingChallenge(pending.id, options.challenge);
+    // Stash challenge on a pending token so /finish can verify it. Use the id
+    // startMfaChallenge returns — the cookie it sets is on the reply, so reading
+    // it back off this request would 401 every first enrollment attempt.
+    const pendingId = await app.startMfaChallenge(req, reply, auth.user.id, 'admin');
+    await app.services.mfa.setPendingChallenge(pendingId, options.challenge);
     return reply.send({ options });
   });
 
   app.post('/auth/mfa/webauthn/finish', async (req, reply) => {
-    const auth = app.requireAdminSession(req);
+    const auth = await app.requireAdminEnroll(req);
     const pending = await app.getPending(req);
+    // Never fall back to '' — an empty expected challenge is one the caller can
+    // trivially satisfy, turning the signature check into a no-op.
+    if (!pending.webauthnChallenge) {
+      throw badRequest('no_challenge', 'No registration challenge in progress');
+    }
     const body = parse(webauthnFinishSchema, req.body);
     const ok = await app.services.mfa.finishWebauthnRegistration(
       auth.user.id,
-      pending.webauthnChallenge ?? '',
+      pending.webauthnChallenge,
       body.response as never,
       undefined,
       'admin'
