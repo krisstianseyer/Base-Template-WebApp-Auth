@@ -5,6 +5,12 @@ on:
     branches: [main, master]
   pull_request:
 
+# CI only reads the repo. Without this, GITHUB_TOKEN inherits the repository
+# default, which can be read-write — handed to a third-party container
+# (semgrep) that also fetches its rule configs over the network at run time.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
