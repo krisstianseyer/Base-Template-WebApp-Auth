@@ -35,6 +35,21 @@ describe('crypto', () => {
     expect(c).not.toMatch(/[0OIl]/);
   });
 
+  it('generates base58 codes without modulo bias', () => {
+    // `byte % 58` makes the first 24 letters of the alphabet 25% likelier than
+    // the rest. MFA recovery codes are built from this, so the distribution is
+    // the property worth asserting, not only the charset.
+    const counts = new Map<string, number>();
+    for (let i = 0; i < 6000; i++) {
+      for (const ch of generateBase58(58)) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+    }
+    const values = [...counts.values()];
+    expect(values).toHaveLength(58);
+    // ~6000 expected per character; sampling noise stays well under 15%, the
+    // 25% skew of the biased version does not.
+    expect(Math.max(...values) / Math.min(...values)).toBeLessThan(1.15);
+  });
+
   it('round-trips AES-256-GCM encryption', () => {
     const secret = 'JBSWY3DPEHPK3PXP';
     const enc = encryptSecret(secret, KEY);

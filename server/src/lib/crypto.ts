@@ -28,13 +28,21 @@ export function generateNumericCode(digits: number): string {
   return (n % max).toString().padStart(digits, '0');
 }
 
-/** base58 code (no 0/O/I/l), unguessable, for referral codes. */
+/** base58 code (no 0/O/I/l), unguessable. Referral codes and MFA recovery codes. */
 const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+// 256 is not a multiple of 58, so a plain `byte % 58` makes the first 24 letters
+// of the alphabet ~25% likelier than the rest. Recovery codes are built from
+// this and they bypass the second factor, so drop the biased tail of the byte
+// range instead of shipping a search space that is cheaper than it looks.
+const BASE58_LIMIT = 256 - (256 % BASE58.length);
 export function generateBase58(length = 10): string {
-  const bytes = randomBytes(length);
   let out = '';
-  for (let i = 0; i < length; i++) {
-    out += BASE58[bytes[i]! % BASE58.length];
+  while (out.length < length) {
+    for (const b of randomBytes(length)) {
+      if (b >= BASE58_LIMIT) continue;
+      out += BASE58[b % BASE58.length];
+      if (out.length === length) break;
+    }
   }
   return out;
 }
