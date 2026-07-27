@@ -17,6 +17,17 @@ const REG_COOKIE = 'webauthn_reg';
 // Step-up verifies a factor, so it gets the same tight budget as login.
 const SENSITIVE = { rateLimit: { max: 10, timeWindow: 60_000 } };
 
+// Step-up verification is authenticated, so key its budget by user, not IP —
+// an attacker holding a stolen session cookie could otherwise spread TOTP
+// guesses across IPs and never hit the per-IP limit.
+const SENSITIVE_PER_USER = {
+  rateLimit: {
+    max: 10,
+    timeWindow: 60_000,
+    keyGenerator: (req: import('fastify').FastifyRequest) => req.auth?.user.id ?? req.ip,
+  },
+};
+
 const stepUpSchema = z.object({
   method: z.enum(['totp', 'email_otp', 'recovery', 'webauthn']),
   code: z.string().optional(),
@@ -43,7 +54,7 @@ export async function registerAccountMfaRoutes(app: FastifyInstance): Promise<vo
     return reply.send({ options });
   });
 
-  app.post('/account/step-up', { config: SENSITIVE }, async (req, reply) => {
+  app.post('/account/step-up', { config: SENSITIVE_PER_USER }, async (req, reply) => {
     const auth = app.authenticate(req);
     const body = parse(stepUpSchema, req.body);
     let ok = false;

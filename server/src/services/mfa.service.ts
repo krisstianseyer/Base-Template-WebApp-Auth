@@ -1,4 +1,4 @@
-import { and, eq, isNull, gt, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, gt, lt, or, sql } from 'drizzle-orm';
 import * as OTPAuth from 'otpauth';
 import {
   generateRegistrationOptions,
@@ -31,7 +31,7 @@ import {
   safeEqual,
 } from '../lib/crypto';
 import { LIFETIMES } from '../lib/durations';
-import { badRequest, tooManyRequests, unauthorized } from '../lib/errors';
+import { badRequest, conflict, tooManyRequests, unauthorized } from '../lib/errors';
 import type { EmailService } from './email.service';
 import type { AuditService } from './audit.service';
 
@@ -152,6 +152,15 @@ export function createMfaService(deps: MfaDeps) {
   }
 
   async function beginTotpEnrollment(userId: string, username: string) {
+    // A verified enrollment already occupies the (userId, 'totp') unique slot;
+    // inserting a second row would 500 on the constraint. Replacing an active
+    // factor must be an explicit disable-then-enroll, not a silent overwrite.
+    const [verified] = await db
+      .select({ id: mfaEnrollments.id })
+      .from(mfaEnrollments)
+      .where(and(eq(mfaEnrollments.userId, userId), eq(mfaEnrollments.type, 'totp'), gt(mfaEnrollments.verifiedAt, new Date(0))))
+      .limit(1);
+    if (verified) throw conflict('totp_already_enrolled', 'Disable the existing authenticator app first');
     const totp = newTotp();
     const secret = totp.secret.base32;
     // Store unverified enrollment (encrypted secret); replaces any prior pending one.
@@ -184,7 +193,7 @@ export function createMfaService(deps: MfaDeps) {
     const [enr] = await db
       .select()
       .from(mfaEnrollments)
-      .where(and(eq(mfaEnrollments.userId, userId), eq(mfaEnrollments.type, 'totp')))
+      .where(and(eq(mfaEnrollments.userId, userId), eq(mfaEnrollments.type, 'totp'), isNull(mfaEnrollments.verifiedAt)))
       .limit(1);
     if (!enr?.totpSecretEnc) throw badRequest('no_enrollment', 'No TOTP enrollment in progress');
     const secret = decryptSecret(enr.totpSecretEnc, config.TOTP_ENC_KEY);
@@ -221,7 +230,20 @@ export function createMfaService(deps: MfaDeps) {
   }
 
   // --- Email OTP -----------------------------------------------------------
+  /** Email OTP is an opt-in factor (docs/auth-flows.md): a user who enrolled
+   * only TOTP/WebAuthn must not be downgradable to "whoever controls the
+   * mailbox". Gate both send and verify on an active enrollment. */
+  async function assertEmailOtpEnrolled(userId: string): Promise<void> {
+    const [enr] = await db
+      .select({ id: mfaEnrollments.id })
+      .from(mfaEnrollments)
+      .where(and(eq(mfaEnrollments.userId, userId), eq(mfaEnrollments.type, 'email_otp'), gt(mfaEnrollments.verifiedAt, new Date(0))))
+      .limit(1);
+    if (!enr) throw badRequest('not_enrolled', 'Email codes are not enabled for this account');
+  }
+
   async function sendEmailOtp(userId: string, purpose: OtpPurpose): Promise<void> {
+    await assertEmailOtpEnrolled(userId);
     const [primary] = await db
       .select()
       .from(userEmails)
@@ -234,7 +256,7 @@ export function createMfaService(deps: MfaDeps) {
       .select()
       .from(emailOtpCodes)
       .where(and(eq(emailOtpCodes.userId, userId), eq(emailOtpCodes.purpose, purpose), isNull(emailOtpCodes.consumedAt)))
-      .orderBy(emailOtpCodes.lastSentAt)
+      .orderBy(desc(emailOtpCodes.lastSentAt))
       .limit(1);
     if (recent && recent.lastSentAt.getTime() + LIFETIMES.otpResendThrottle > Date.now()) {
       throw tooManyRequests('Please wait before requesting another code');
@@ -252,14 +274,24 @@ export function createMfaService(deps: MfaDeps) {
   }
 
   async function verifyEmailOtp(userId: string, code: string, purpose: OtpPurpose): Promise<boolean> {
+    await assertEmailOtpEnrolled(userId);
+    // Newest unexpired code only. Selecting the oldest unconsumed row instead
+    // would let one expired or attempt-locked stale row shadow every code
+    // issued after it, permanently breaking this factor for the user.
     const [row] = await db
       .select()
       .from(emailOtpCodes)
-      .where(and(eq(emailOtpCodes.userId, userId), eq(emailOtpCodes.purpose, purpose), isNull(emailOtpCodes.consumedAt)))
-      .orderBy(emailOtpCodes.createdAt)
+      .where(
+        and(
+          eq(emailOtpCodes.userId, userId),
+          eq(emailOtpCodes.purpose, purpose),
+          isNull(emailOtpCodes.consumedAt),
+          gt(emailOtpCodes.expiresAt, new Date())
+        )
+      )
+      .orderBy(desc(emailOtpCodes.createdAt))
       .limit(1);
     if (!row) return false;
-    if (row.expiresAt.getTime() <= Date.now()) return false;
     if (row.attemptCount >= 5) throw tooManyRequests('Too many attempts; request a new code');
     const match = safeEqual(row.codeHash, hashToken(code));
     if (!match) {
@@ -271,6 +303,14 @@ export function createMfaService(deps: MfaDeps) {
   }
 
   async function enableEmailOtp(userId: string): Promise<void> {
+    // Without a verified primary email the factor can never be satisfied at
+    // login — enabling it anyway locks the user out of their own account.
+    const [primary] = await db
+      .select({ id: userEmails.id })
+      .from(userEmails)
+      .where(and(eq(userEmails.userId, userId), eq(userEmails.isPrimary, true), eq(userEmails.isVerified, true)))
+      .limit(1);
+    if (!primary) throw badRequest('no_verified_email', 'A verified primary email is required');
     await db
       .insert(mfaEnrollments)
       .values({ userId, type: 'email_otp', verifiedAt: new Date() })

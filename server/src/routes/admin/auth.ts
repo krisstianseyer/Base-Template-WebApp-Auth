@@ -26,6 +26,16 @@ const challengeSchema = z.object({
 
 const SENSITIVE = { rateLimit: { max: 10, timeWindow: 60_000 } };
 
+// Authenticated step-up: key the budget by user so TOTP guesses with a stolen
+// admin cookie can't be spread across IPs to dodge the per-IP limit.
+const SENSITIVE_PER_USER = {
+  rateLimit: {
+    max: 10,
+    timeWindow: 60_000,
+    keyGenerator: (req: import('fastify').FastifyRequest) => req.auth?.user.id ?? req.ip,
+  },
+};
+
 /**
  * Admin authentication + forced onboarding routes. Admin MFA is TOTP/WebAuthn
  * only (email OTP is never an admin factor). Until an admin clears the forced
@@ -164,7 +174,7 @@ export async function registerAdminAuthRoutes(app: FastifyInstance): Promise<voi
     return reply.send({ options });
   });
 
-  app.post('/auth/step-up', { config: SENSITIVE }, async (req, reply) => {
+  app.post('/auth/step-up', { config: SENSITIVE_PER_USER }, async (req, reply) => {
     const auth = app.requireAdminSession(req);
     const body = parse(challengeSchema, req.body);
     let ok = false;
