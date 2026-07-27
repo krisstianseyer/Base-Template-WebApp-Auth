@@ -88,9 +88,72 @@ The pending-challenge cookie is caller-supplied, and `finish` used the row it re
 5. **Email OTP could be enabled without a verified primary email — self-lockout (Low).** Enable now requires a verified primary email.
 ---
 
+## Fourth pass — audit categories that had never been run
+
+The three previous passes were all the same *kind* of audit: reading request-path
+auth code. These categories had never been executed at all. Results below.
+
+| Category | Result |
+| --- | --- |
+| Dependency CVE scan (`pnpm audit`) | **Clean** — no known vulnerabilities at any severity. |
+| Secret scanning over full git **history** (not just the working tree) | **Clean** — no `.env`/key/cert/`.npmrc` blob ever committed; pickaxe for `sk_live`, `sk_test_*`, `AKIA*`, PEM private keys and `ghp_*` matched only `.env.example` placeholders. |
+| CI pipeline review (`.github/workflows/ci.yml`) | **Sound, and stronger than assumed** — already runs `pnpm audit --audit-level high` and a semgrep job (`p/default`, `p/nodejs`, `p/owasp-top-ten`, `p/secrets`) with `--error`. `permissions: contents: read`. Actions are pinned to major tags. |
+| SQL injection sweep over raw `sql\`\`` usage | **Clean** — every interpolation is a Drizzle column reference; no user input reaches a raw fragment. |
+| Email header injection (`email.service.ts`) | **Clean** — subjects are template constants, recipients come from Zod-validated stored addresses. |
+| Error tracking (`plugins/error-tracking.ts`) | **Clean** — forwards no request body, headers, or cookies. |
+| Step-up password fallback | **Finding — see 4 below.** |
+
+### Still not executed (and not executable from a static audit)
+
+State these plainly rather than implying full coverage:
+
+- **DAST / live penetration testing** against a running instance.
+- **Load and DoS testing** of the rate limiters, including behavior under Redis
+  (multi-instance) versus in-memory (per-process). In-memory limits are per-process,
+  so a multi-instance deployment without `REDIS_URL` multiplies every budget by the
+  instance count.
+- **Deployment/container hardening review** — no Dockerfile or deploy manifest audited.
+- **8 open Dependabot branches** on the remote (helmet, rate-limit, simplewebauthn
+  types, typescript, zod, and three GitHub Actions) remain unmerged. `pnpm audit` is
+  clean, so these are maintenance rather than known-CVE exposure.
+
+### 4. Step-up password fallback had no lockout — stolen-cookie password brute force (Medium/High)
+
+`server/src/plugins/session.ts` (`requireStepUp`), `server/src/services/auth.service.ts`
+
+When an account has **no MFA enrolled**, `requireStepUp` falls back to password
+re-entry from the request body. That fallback called `verifyPassword` bare: no
+attempt counter, no lockout, no audit record — while `login` on the identical
+credential enforces `failedLoginCount` + `lockedUntil` against a threshold of 5.
+
+Most step-up-gated routes carry no per-route rate limit (`DELETE /account/emails/:id`,
+`POST /account/emails/:id/primary`, and every mutation in `account-mfa.ts`), so they
+inherit only the **global 300/min per-IP** budget. An attacker holding a stolen
+session cookie could therefore grind the victim's password against these routes,
+spreading guesses across IPs to defeat the per-IP key, with the account owner never
+notified and nothing recorded in the audit log.
+
+Recovering the password is precisely what converts a stolen cookie into a durable
+takeover — it survives session revocation and typically unlocks reused credentials
+elsewhere. Secondary effect: each guess forces a 64 MiB argon2id verification, making
+the same endpoints a cheap memory-exhaustion amplifier.
+
+**Fix applied:** the fallback now calls a new `auth.confirmPassword()` that reuses
+login's exact counters, thresholds, and lockout window, and records
+`auth.step_up_password_failed` / `auth.lockout`. Regression tests in
+`server/test/integration/step-up-password-lockout.test.ts`; the failing-closed
+behavior was confirmed by disabling the counter and watching the test go red
+(`expected 200 to be 403`).
+
+**Accepted trade-off:** an attacker with a stolen cookie can now lock the owner out
+by spamming wrong passwords. Login already has this property for anyone who knows a
+username, so this adds no new capability, and unbounded password guessing is the
+worse of the two.
+
+---
+
 ## Observations (no code change required)
 
 1. **No cleanup job for expired `email_otp_codes` / consumed tokens.** Correctness no longer depends on cleanup; concern is table growth only. Add a periodic delete job if volume warrants.
-2. **HIBP breach check fails open** (`lib/password
--breach.ts`). Deliberate availability trade-off; documented in code. Acceptable.
-3
+2. **HIBP breach check fails open** (`lib/password-breach.ts`). Deliberate availability trade-off; documented in code. Acceptable.
+3. **Deployment config carries real security weight.** `TRUST_PROXY` set wrong makes `req.ip` and the host check spoofable; `REDIS_URL` is required for rate limits to hold across more than one instance. Neither is verifiable by reading code.
