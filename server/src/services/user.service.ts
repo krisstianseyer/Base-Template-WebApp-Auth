@@ -104,6 +104,17 @@ export function createUserService(deps: UserDeps) {
         email: emailNorm,
         url: `${deps.config.APP_URL}/verify-email?token=${token}`,
       });
+      // Also tell the existing primary. Notifying only the new address means the
+      // account owner never learns an attacker-controlled address was attached —
+      // and that address is a password-reset destination.
+      const [primary] = await db
+        .select({ email: userEmails.email })
+        .from(userEmails)
+        .where(and(eq(userEmails.userId, userId), eq(userEmails.isPrimary, true)))
+        .limit(1);
+      if (primary && primary.email !== emailNorm) {
+        await email.send(primary.email, 'new-email-added', { email: emailNorm });
+      }
       await audit.record({
         actorUserId: userId,
         actorType: 'user',

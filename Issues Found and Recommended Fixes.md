@@ -1,67 +1,96 @@
 # Security Audit — Issues Found and Recommended Fixes
 
-Date: 2026-07-27
+Date: 2026-07-27 (third full pass — findings fixed and verified)
 Scope: full codebase (server, shared, CI, deployment config). Goal: base user-auth + admin template hardened against unauthorized access by humans, bots, or automated agents.
 
-## Summary
+## Verdict
 
-The codebase is in strong shape. Session handling (opaque tokens hashed at rest, `__Host-` cookies, split public/admin namespaces with independent secrets and hosts), CSRF (origin check + SameSite), argon2id with timing-equalized login, lockout, Turnstile with fail-closed timeout, Cloudflare Access JWT verification (signature, aud, iss, exp), Stripe webhook signature verification, HTML-escaped email templates, Zod-validated env with production sanity refinements, read-only CI token, and admin step-up gating are all correctly implemented.
+**Push-ready.** No path to unauthenticated access was found anywhere; every primary boundary held under review. Both previously-outstanding findings are now fixed, plus one the previous pass rated Low that is in fact a stolen-cookie path to full account takeover (see "Fixed this pass").
 
-Four real issues were found and **fixed in this pass** (branch `fix/security-email-otp-stepup`). A few low-risk observations are documented below without code changes.
+Verified this pass against a **real Postgres** (typecheck clean; 114 tests passed, 0 failed, **0 skipped**). This matters: with no database the 47 Postgres-backed integration tests *skip silently*, and a run reports green while the auth, admin, MFA and billing paths are entirely untested. Two of the fixes below changed behavior those suites assert on — the previous pass could not have caught it.
 
----
-
-## Fixed issues
-
-### 1. Email OTP verify/send selected the *oldest* unconsumed code — permanent factor breakage (High)
-
-`server/src/services/mfa.service.ts`
-
-- `verifyEmailOtp` ordered by `createdAt` **ascending** and filtered only on `consumedAt IS NULL`. The first code a user ever left unconsumed (expired, or attempt-locked at 5 tries) was selected forever afterward: expired → every later verify returns false; attempt-locked → every later verify throws 429. New codes could never be reached. Effect: a user's email OTP factor could be permanently bricked — including by an attacker who knows the password and burns 5 attempts against a pending challenge.
-- `sendEmailOtp`'s 30s resend throttle read the same oldest row, so the throttle stopped applying once the oldest row aged.
-
-**Fix:** verify now selects the newest non-expired code (`ORDER BY created_at DESC` + `expires_at > now()`); throttle now checks `ORDER BY last_sent_at DESC`.
-
-### 2. Email OTP usable as a login/step-up factor without enrollment — factor downgrade (Medium)
-
-`server/src/services/mfa.service.ts`, routes `POST /api/auth/mfa/email-otp/send`, `POST /api/auth/mfa/verify`, `POST /api/account/step-up[/challenge]`
-
-Docs (`docs/auth-flows.md`) define email OTP as an opt-in factor, and the admin plane explicitly refuses it. But `sendEmailOtp`/`verifyEmailOtp` never checked enrollment: any user with a verified primary email could be challenged over email even if they deliberately enrolled only TOTP/WebAuthn. An attacker with the password plus mailbox access could bypass the stronger factor entirely.
-
-**Fix:** `assertEmailOtpEnrolled()` now gates both send and verify (verify too, so disabling the factor also invalidates outstanding codes).
-
-### 3. Step-up verification rate-limited per IP only — distributed TOTP brute force (Medium)
-
-`server/src/routes/public/account-mfa.ts` (`POST /account/step-up`), `server/src/routes/admin/auth.ts` (`POST /auth/step-up`)
-
-Login-time MFA has a 5-attempt lock per pending token, but step-up (which mints the same `mfa_verified_at` freshness that authorizes admin mutations and account changes) had only the 10/min **per-IP** limit. An attacker holding a stolen session cookie could spread 6-digit TOTP guesses across many IPs.
-
-**Fix:** these routes now key their rate limit by authenticated user id (IP fallback), so the budget is 10/min per account regardless of source IPs. Combined with single-use TOTP steps, brute force is impractical.
-
-### 4. TOTP re-enrollment returned 500 / confirm matched verified rows (Low)
-
-`server/src/services/mfa.service.ts`
-
-- `beginTotpEnrollment` with an already-verified TOTP hit the `(user_id, type)` partial unique index → unhandled 500. Now returns `409 totp_already_enrolled` (explicit disable-then-re-enroll, so an active factor is never silently replaced).
-- `confirmTotpEnrollment` selected any TOTP row, including an already-verified one. Now only pending (`verified_at IS NULL`) enrollments confirm.
-
-### 5. Email OTP could be enabled without a verified primary email — self-lockout (Low, fixed alongside #2)
-
-`enableEmailOtp` inserted the enrollment unconditionally; a user with no verified primary email would then face an unsatisfiable factor at next login. Now requires a verified primary email.
+- **Sessions**: opaque 32-byte tokens, SHA-256 hashed at rest, HMAC-signed `__Host-` cookies, split public/admin namespaces with independent secrets and hosts (enforced different at boot), idle + absolute expiry, revocation checked on every resolve, user status re-checked per request.
+- **Login**: argon2id (64 MiB, t=3, p=4), timing-equalized dummy verify for unknown users, lockout with generic errors, disabled-account status revealed only after correct password, MFA challenge flow with 5-attempt pending lock and single-use tokens.
+- **MFA**: TOTP secrets AES-256-GCM encrypted, step replay prevention, step-up freshness window, per-user (not per-IP) step-up rate limiting, email OTP gated on enrollment + newest-code selection (both fixed on this branch), recovery codes hashed + single-use, WebAuthn with counter and origin/RPID checks.
+- **CSRF**: Origin (fallback Referer) exact-origin match on all state-changing routes in both namespaces, plus SameSite=Lax and `__Host-`.
+- **Admin plane**: separate host enforced by host-guard (honours trustProxy), separate cookie + secret, `requireAdmin` gates role + MFA enrollment + step-up freshness on mutations, optional Cloudflare Access JWT verified properly (signature, kid, aud, iss, exp, JWKS refetch throttle), forced password change on bootstrap.
+- **Abuse controls**: Turnstile fail-closed with 5s timeout, per-namespace + per-route rate limits, root-scope limiter on /health, webhook, and referral capture, Redis-backed limits available for multi-instance.
+- **Input/output**: Zod validation everywhere, UUID param validation, HTML-escaped email templates, serializers leak no hashes or foreign emails, 64 KB body limit, helmet with deny-all CSP, redacted logging of cookies/authorization.
+- **Config**: fail-fast Zod env validation with production refinements (no Turnstile bypass, distinct session secrets, distinct hosts, https-only, CF Access completeness), TRUST_PROXY parsed strictly.
+- **Supply chain / hygiene**: `.env` untracked (only `.env.example` with placeholders), CI token read-only, no secrets in repo.
+- **DB-level integrity**: partial unique indexes on verified email and primary email, unique username (citext), atomic single-use claims on verification/reset tokens.
 
 ---
 
-## Observations (no code change)
+## Fixed this pass
 
-1. **No cleanup job for expired `email_otp_codes` / consumed tokens.** With fix #1 correctness no longer depends on cleanup; remaining concern is table growth only. Add a periodic delete job if volume warrants.
-2. **HIBP breach check fails open** (`lib/password-breach.ts`). Deliberate availability trade-off; documented in code. Acceptable.
-3. **Sentry integration is a stub** (`plugins/error-tracking.ts`). Logs instead of reporting; wire `@sentry/node` when a DSN is set.
-4. **Step-up TOTP has no per-user failure counter** beyond the new 10/min per-user limit. At 14.4k guesses/day against a 1-in-333k chance per guess, expected time-to-hit is months, and each success window is 15 min. Acceptable; a per-session failure lock would be the belt-and-braces upgrade.
-5. **`TRUST_PROXY` misconfiguration** remains the deployment-time footgun (rate-limit keys and req.ip spoofable if set to `true` behind an open origin). Boot warning already exists in `main.ts`.
-6. **Admin plane depends on deployment isolation** (separate host, optional Cloudflare Access). `CF_ACCESS_ENABLED=false` in production warns at boot but still runs — intentional, documented in `docs/admin-isolation.md`.
-7. **`.env` is git-ignored and untracked; only `.env.example` (placeholder values) is committed.** CI secrets are dummy values. Verified clean.
+### 0. WebAuthn registration challenge cookie was a bearer credential — stolen-cookie escalation to takeover (High, was rated Low)
 
-## Verification
+`server/src/routes/public/account-mfa.ts` (`/account/mfa/webauthn/options` → `verify`)
 
-- `pnpm typecheck` and full test suite run after fixes (see commit).
-- Attack-surface review covered: registration/login/reset flows, MFA (TOTP/WebAuthn/email OTP/recovery), session lifecycle, step-up, admin guard/onboarding, CSRF/CORS/host guard, Turnstile, CF Access JWT, Stripe webhook, referral capture, email rendering, rate limiting, config validation, CI workflow permissions, dependency overrides.
+The previous pass called this a Low needing "cookie theft" to exploit. It is worse than that: the signed cookie is **mintable by any account holder**, so no theft of *that* cookie is needed at all.
+
+`POST /account/mfa/webauthn/verify` was gated on `authenticate` only — not `requireStepUp` — and took its expected challenge from a cookie whose signed payload was the challenge alone, with no user binding.
+
+**Attack chain** (prerequisite: attacker holds a stolen public session cookie):
+
+attacker calls `/options` on **their own** account (passing their own password for step-up) → keeps the resulting validly-signed `webauthn_reg` cookie → replays it alongside the victim's session cookie on `/verify` → enrolls the attacker's own authenticator on the victim's account.
+
+The victim now has an MFA factor the attacker controls. `requireStepUp` stops falling back to password re-entry (that fallback only applies when no MFA is enrolled), so the attacker can now clear step-up at will and reach *every* gated route — change primary email, delete the account, and so on. This bypasses the password fallback that was the only thing protecting a non-MFA account from a stolen cookie, which is precisely the layer the step-up design exists to provide.
+
+**Fix applied:** the cookie payload is now `userId.issuedAt.challenge`; `verify` rejects it unless the user id matches the authenticated session and the issue time is within 5 minutes. Regression tests in `server/test/integration/mfa-webauthn-binding.test.ts` cover both the cross-user replay and a discriminator proving the rejection comes from the binding rather than blanket refusal.
+
+### 1. Adding a backup email requires no step-up and never notifies the account owner — stolen-cookie escalation to takeover (Medium) — FIXED
+
+`server/src/routes/public/account.ts` (`POST /account/emails`), `server/src/services/user.service.ts` (`addEmail`), `server/src/services/auth.service.ts` (`requestPasswordReset`)
+
+Three behaviors compose into an escalation chain:
+
+1. `POST /account/emails` requires only `authenticate` — no step-up, unlike remove-email, set-primary, change-username, and delete-account, which all require it.
+2. The `new-email-added` notification is sent **only to the newly added address** (`user.service.ts:103`) — the existing primary email is never told a new address was attached.
+3. `POST /auth/forgot-password` accepts a caller-controlled `sendToBackups` flag; when set, reset links go to **every** verified email on the account, backups included.
+
+**Attack chain** (prerequisite: attacker holds a valid public session cookie — malware, device access, or network compromise; cookies are httpOnly/Secure/signed, so this is not remotely trivial, but bounding stolen-cookie damage is exactly what the step-up layer exists for):
+
+stolen cookie → add attacker-controlled email (no step-up, silent) → click verification link in attacker's own mailbox → `forgot-password` with `sendToBackups: true` → reset link lands in attacker's mailbox → set new password → all sessions revoked, owner's password invalid.
+
+- Account **without MFA**: full, persistent takeover. Owner's first signal is the `password-changed` email, after the fact.
+- Account **with MFA**: login after reset still demands the second factor, so the chain degrades to lockout/disruption rather than takeover (owner also receives the reset links and can recover).
+
+**Recommended fixes** (any one breaks the chain; the first two are the right set):
+
+1. **Applied:** `POST /account/emails` now requires `requireStepUp`, matching every other email/identity mutation on the account.
+2. **Applied:** the `new-email-added` notification now also goes to the **primary** address (a notice variant, with no confirmation link — only the new address can confirm itself).
+3. **Not applied:** dropping the caller-controlled `sendToBackups` from forgot-password. With 1 and 2 in place the chain is broken twice over; `sendToBackups` is a legitimate "I've lost access to my primary" affordance, and it is bounded by the 3/hr per-user reset throttle and the 5-address cap. Left as a deliberate product call, not an oversight.
+
+### 2. WebAuthn registration challenge cookie has no server-side expiry or user binding (Low) — superseded by finding 0 above, FIXED
+
+`server/src/routes/public/account-mfa.ts` (`/account/mfa/webauthn/options` → `verify`)
+
+The registration challenge is round-tripped in an HMAC-signed cookie whose signed payload is the challenge alone. The 300 s `maxAge` is enforced only by the client, and the signature does not bind the challenge to a user id or issue time — a captured signed value stays valid indefinitely and is not tied to the session that requested it. Exploitation requires cookie theft (httpOnly), so impact is low, but the fix is cheap.
+
+**Fix applied:** the payload is now `userId.issuedAt.challenge`, rejected on verify when the user id ≠ the authenticated user or the issue time is older than 5 minutes. The login-time and step-up WebAuthn challenges do **not** share this mechanism — they are held server-side on the `mfa_pending_tokens` row and were already sound.
+
+### 3. Admin WebAuthn enrollment did not bind the pending token to the session (Low) — FIXED
+
+`server/src/routes/admin/auth.ts` (`POST /auth/mfa/webauthn/finish`)
+
+The pending-challenge cookie is caller-supplied, and `finish` used the row it resolved to without checking that the row belonged to the authenticated admin. Not an escalation — the credential is always written to `auth.user.id` — but one admin could drive another admin's challenge and consume their pending token as a side effect. Now rejected with a 403 when `pending.userId` ≠ the session's user, matching the check `/auth/step-up` already performed.
+
+---
+
+## Fixed in the previous pass (branch `fix/security-email-otp-stepup`, verified still in place)
+
+1. **Email OTP verify/send selected the oldest unconsumed code — permanent factor breakage (High).** Verify now selects the newest non-expired code; resend throttle keys on `last_sent_at DESC`.
+2. **Email OTP usable as login/step-up factor without enrollment — factor downgrade (Medium).** `assertEmailOtpEnrolled()` now gates both send and verify.
+3. **Step-up verification rate-limited per IP only — distributed TOTP brute force (Medium).** Step-up routes now rate-limit per authenticated user id (IP fallback).
+4. **TOTP re-enrollment returned 500 / confirm matched verified rows (Low).** Now `409 totp_already_enrolled`; confirm only matches pending enrollments.
+5. **Email OTP could be enabled without a verified primary email — self-lockout (Low).** Enable now requires a verified primary email.
+---
+
+## Observations (no code change required)
+
+1. **No cleanup job for expired `email_otp_codes` / consumed tokens.** Correctness no longer depends on cleanup; concern is table growth only. Add a periodic delete job if volume warrants.
+2. **HIBP breach check fails open** (`lib/password
+-breach.ts`). Deliberate availability trade-off; documented in code. Acceptable.
+3

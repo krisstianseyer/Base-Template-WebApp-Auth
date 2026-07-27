@@ -27,8 +27,12 @@ export async function registerAccountRoutes(app: FastifyInstance): Promise<void>
     return reply.send({ emails });
   });
 
+  // Step-up, like every other email/identity mutation. A newly added address is
+  // a reset-link destination (`forgot-password` with `sendToBackups`), so adding
+  // one silently on a stolen cookie is a full account-takeover step, not a
+  // preference change.
   app.post('/account/emails', { config: SENSITIVE }, async (req, reply) => {
-    const auth = app.authenticate(req);
+    const auth = await app.requireStepUp(req);
     const body = parse(addEmailSchema, req.body);
     const created = await app.services.user.addEmail(auth.user.id, auth.user.username, body.email);
     return reply.code(201).send({ id: created.id });

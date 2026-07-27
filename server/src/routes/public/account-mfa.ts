@@ -13,6 +13,30 @@ import { totpCodeSchema } from '@auth-template/shared';
 import type { MfaStatus } from '@auth-template/shared';
 
 const REG_COOKIE = 'webauthn_reg';
+const REG_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * The registration challenge round-trips through a signed cookie. Signing the
+ * challenge *alone* makes that cookie a bearer credential anyone can mint: an
+ * attacker holding a stolen session cookie calls `/options` on their own
+ * account, keeps the signed value, and replays it against the victim's session
+ * on `/verify` — enrolling their own authenticator on the victim's account and
+ * so minting the very step-up that gates everything else. Bind the payload to
+ * the user it was issued for and to when, and check both on the way back in.
+ */
+function packChallenge(userId: string, challenge: string): string {
+  return `${userId}.${Date.now()}.${challenge}`;
+}
+
+function unpackChallenge(packed: string, userId: string): string | null {
+  const parts = packed.split('.');
+  if (parts.length !== 3) return null;
+  const [uid, issuedAt, challenge] = parts as [string, string, string];
+  if (uid !== userId) return null;
+  const ts = Number(issuedAt);
+  if (!Number.isFinite(ts) || Date.now() - ts > REG_TTL_MS || ts > Date.now()) return null;
+  return challenge || null;
+}
 
 // Step-up verifies a factor, so it gets the same tight budget as login.
 const SENSITIVE = { rateLimit: { max: 10, timeWindow: 60_000 } };
@@ -152,12 +176,12 @@ export async function registerAccountMfaRoutes(app: FastifyInstance): Promise<vo
   app.post('/account/mfa/webauthn/options', async (req, reply) => {
     const auth = await app.requireStepUp(req);
     const options = await app.services.mfa.beginWebauthnRegistration(auth.user.id, auth.user.username);
-    reply.setCookie(REG_COOKIE, signValue(options.challenge, regSecret), {
+    reply.setCookie(REG_COOKIE, signValue(packChallenge(auth.user.id, options.challenge), regSecret), {
       httpOnly: true,
       secure: app.config.isProduction,
       sameSite: 'lax',
       path: '/',
-      maxAge: 300,
+      maxAge: Math.floor(REG_TTL_MS / 1000),
     });
     return reply.send(options);
   });
@@ -165,7 +189,8 @@ export async function registerAccountMfaRoutes(app: FastifyInstance): Promise<vo
   app.post('/account/mfa/webauthn/verify', async (req, reply) => {
     const auth = app.authenticate(req);
     const raw = req.cookies[REG_COOKIE];
-    const challenge = raw ? unsignValue(raw, regSecret) : null;
+    const packed = raw ? unsignValue(raw, regSecret) : null;
+    const challenge = packed ? unpackChallenge(packed, auth.user.id) : null;
     if (!challenge) throw badRequest('no_challenge', 'No registration challenge in progress');
     const body = parse(
       z.object({ response: z.unknown(), nickname: z.string().max(64).optional() }),
