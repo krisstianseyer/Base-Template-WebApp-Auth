@@ -8,6 +8,31 @@ allowBuilds:
   argon2: true
   esbuild: true
 
+# Supply-chain settings. The npm attacks that matter to an auth service are not
+# subtle exploits in a dependency's logic — they are a maintainer account being
+# taken over and a malicious version published, which is then yanked within
+# hours or days. These three settings target that window directly.
+
+# Two further settings belong here and are deliberately not enabled yet, because
+# the committed lockfile does not satisfy them and turning them on would fail
+# `pnpm install --frozen-lockfile` in CI:
+#
+#   minimumReleaseAge: 10080   # refuse versions published in the last 7 days
+#   trustPolicy: no-downgrade  # refuse a publisher-trust downgrade
+#
+# Enabling them today rejects three entries: find-my-way@9.7.0 and postcss@8.5.22
+# are simply younger than the window and age out on their own, but
+# undici-types@6.21.0 trips TRUST_DOWNGRADE structurally — it is a legitimate
+# 2024 release (maintainers matteo.collina, ethan_arrowood) that predates the
+# provenance its newer siblings carry, pulled in transitively by @types/node.
+# Clearing all three needs a full lockfile rebuild (`pnpm clean --lockfile`),
+# which is a deliberate dependency-churn decision rather than a config tweak.
+
+# A transitive dependency must come from the registry. Block sub-dependencies
+# that resolve to a git URL, tarball, or local path, which are the usual ways an
+# attacker smuggles unreviewed code in behind a legitimate-looking package.
+blockExoticSubdeps: true
+
 # drizzle-kit still pulls the deprecated @esbuild-kit/* shims, which pin an
 # esbuild with GHSA-67mh-4wv8-2f99. Nothing here depends on the old behaviour.
 overrides:
