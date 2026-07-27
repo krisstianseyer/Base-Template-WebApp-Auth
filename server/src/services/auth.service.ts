@@ -261,6 +261,63 @@ export function createAuthService(deps: AuthDeps) {
       return { status: 'ok', userId: user.id };
     },
 
+    /**
+     * Password re-entry for step-up, subject to the same lockout as login.
+     *
+     * `requireStepUp` falls back to password confirmation when the account has
+     * no MFA enrolled, and that fallback used to call `verifyPassword` bare: no
+     * attempt counter, no lockout, no audit trail. Most step-up-gated routes
+     * carry no per-route rate limit, so they inherit the loose global per-IP
+     * budget — which makes an attacker holding a stolen session cookie able to
+     * brute-force the account password against a slow argon2id hash, spreading
+     * guesses across IPs, with the owner never notified. Recovering the
+     * password is what turns a stolen cookie into a durable takeover, so this
+     * path needs login's counters, not weaker ones.
+     */
+    async confirmPassword(input: {
+      userId: string;
+      password: string;
+      ip?: string | null;
+    }): Promise<boolean> {
+      const threshold = await settings.get('lockout_threshold');
+      const lockMinutes = await settings.get('lockout_duration_minutes');
+
+      const [user] = await db.select().from(users).where(eq(users.id, input.userId)).limit(1);
+      if (!user?.passwordHash) return false;
+      if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) return false;
+
+      const ok = await verifyPassword(user.passwordHash, input.password);
+
+      if (!ok) {
+        const nextCount = user.failedLoginCount + 1;
+        const locked = nextCount >= threshold;
+        await db
+          .update(users)
+          .set({
+            failedLoginCount: locked ? 0 : nextCount,
+            lockedUntil: locked ? new Date(Date.now() + lockMinutes * 60_000) : user.lockedUntil,
+          })
+          .where(eq(users.id, user.id));
+        await audit.record({
+          actorUserId: user.id,
+          actorType: 'user',
+          action: locked ? 'auth.lockout' : 'auth.step_up_password_failed',
+          targetType: 'user',
+          targetId: user.id,
+          ip: input.ip ?? null,
+        });
+        return false;
+      }
+
+      if (user.failedLoginCount > 0 || user.lockedUntil) {
+        await db
+          .update(users)
+          .set({ failedLoginCount: 0, lockedUntil: null })
+          .where(eq(users.id, user.id));
+      }
+      return true;
+    },
+
     /** Overridden with the real implementation once MFA service is wired. */
     async enrolledMfaMethods(_userId: string): Promise<('totp' | 'webauthn' | 'email_otp')[]> {
       return [];

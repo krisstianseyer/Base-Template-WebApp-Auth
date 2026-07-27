@@ -3,7 +3,6 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { and, eq } from 'drizzle-orm';
 import { userEmails } from '../db/schema/index';
 import { signValue, unsignValue } from '../lib/crypto';
-import { verifyPassword } from '../lib/password';
 import { AppError, forbidden, unauthorized } from '../lib/errors';
 import { LIFETIMES, sessionLifetime } from '../lib/durations';
 import type { SessionContext, SessionKind } from '../services/session.service';
@@ -130,7 +129,11 @@ export const sessionPlugin = fp<SessionPluginOptions>(async function sessionPlug
       if (!password || !auth.user.passwordHash) {
         throw forbidden('Password confirmation required');
       }
-      const ok = await verifyPassword(auth.user.passwordHash, password);
+      const ok = await app.services.auth.confirmPassword({
+        userId: auth.user.id,
+        password,
+        ip: req.ip,
+      });
       if (!ok) throw forbidden('Password confirmation failed');
       return auth;
     }
