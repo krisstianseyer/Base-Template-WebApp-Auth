@@ -1,10 +1,17 @@
 version: 2
 updates:
+  # A compromised release is usually yanked within days of publication. Waiting
+  # before opening the PR means the common "malicious version published, pulled
+  # shortly after" case never reaches a branch here in the first place.
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7

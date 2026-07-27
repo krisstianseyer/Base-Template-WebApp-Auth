@@ -87,10 +87,15 @@ export function encryptSecret(plaintext: string, keyBase64: string): string {
 export function decryptSecret(payload: string, keyBase64: string): string {
   const key = Buffer.from(keyBase64, 'base64');
   const raw = Buffer.from(payload, 'base64');
+  // Without an explicit length, Node accepts any GCM tag size it allows — down
+  // to 4 bytes — so a truncated payload is authenticated by a tag weak enough
+  // to forge. Reject anything that is not the full 12 + 16 header we wrote, and
+  // pin the tag length so a short tag can never be substituted for a real one.
+  if (raw.length < 28) throw new Error('malformed encrypted payload');
   const iv = raw.subarray(0, 12);
   const tag = raw.subarray(12, 28);
   const ct = raw.subarray(28);
-  const decipher = createDecipheriv('aes-256-gcm', key, iv);
+  const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
 }
