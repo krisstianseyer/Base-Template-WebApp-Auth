@@ -246,6 +246,12 @@ export async function registerAdminAuthRoutes(app: FastifyInstance): Promise<voi
   app.post('/auth/mfa/webauthn/finish', async (req, reply) => {
     const auth = await app.requireAdminEnroll(req);
     const pending = await app.getPending(req);
+    // The pending cookie is supplied by the caller, so it has to be checked
+    // against the session it arrived on — otherwise one admin can drive another
+    // admin's challenge, and consume their pending token in the process.
+    if (pending.userId !== auth.user.id) {
+      throw forbidden('Challenge does not match this session');
+    }
     // Never fall back to '' — an empty expected challenge is one the caller can
     // trivially satisfy, turning the signature check into a no-op.
     if (!pending.webauthnChallenge) {

@@ -30,7 +30,7 @@ describe.skipIf(!dbUp)('account settings (needs Postgres: docker compose up -d)'
       method: 'POST',
       url: '/api/account/emails',
       headers: headers(u.cookie),
-      payload: { email: 'backup@example.com' },
+      payload: { email: 'backup@example.com', password: u.password },
     });
     expect(add.statusCode).toBe(201);
 
@@ -56,9 +56,24 @@ describe.skipIf(!dbUp)('account settings (needs Postgres: docker compose up -d)'
       method: 'POST',
       url: '/api/account/emails',
       headers: headers(b.cookie),
-      payload: { email: a.email },
+      payload: { email: a.email, password: b.password },
     });
     expect(res.statusCode).toBe(409);
+  });
+
+  // A stolen session cookie must not be able to attach an attacker-controlled
+  // address: a backup email is a password-reset destination, so adding one is an
+  // account-takeover step and needs the factor proven, like every other
+  // identity mutation.
+  it('refuses to add an email without step-up', async () => {
+    const u = await registerVerifyLogin(t);
+    const res = await t.app.inject({
+      method: 'POST',
+      url: '/api/account/emails',
+      headers: headers(u.cookie),
+      payload: { email: 'nostepup@example.com' },
+    });
+    expect(res.statusCode).toBe(403);
   });
 
   it('enforces the username-change cooldown', async () => {
