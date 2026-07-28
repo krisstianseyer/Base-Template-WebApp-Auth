@@ -13,20 +13,17 @@ allowBuilds:
 # taken over and a malicious version published, which is then yanked within
 # hours or days. These three settings target that window directly.
 
-# Two further settings belong here and are deliberately not enabled yet, because
-# the committed lockfile does not satisfy them and turning them on would fail
-# `pnpm install --frozen-lockfile` in CI:
-#
-#   minimumReleaseAge: 10080   # refuse versions published in the last 7 days
-#   trustPolicy: no-downgrade  # refuse a publisher-trust downgrade
-#
-# Enabling them today rejects three entries: find-my-way@9.7.0 and postcss@8.5.22
-# are simply younger than the window and age out on their own, but
-# undici-types@6.21.0 trips TRUST_DOWNGRADE structurally — it is a legitimate
-# 2024 release (maintainers matteo.collina, ethan_arrowood) that predates the
-# provenance its newer siblings carry, pulled in transitively by @types/node.
-# Clearing all three needs a full lockfile rebuild (`pnpm clean --lockfile`),
-# which is a deliberate dependency-churn decision rather than a config tweak.
+# Never install a version published less than 7 days ago (value is in minutes).
+# A hijacked-maintainer release is normally spotted and unpublished within a day
+# or two, so refusing anything younger than a week means the poisoned window
+# closes before we would ever resolve it. This deliberately trades "newest" for
+# "survived a week of other people looking at it".
+minimumReleaseAge: 10080
+
+# Refuse a package whose publisher trust went backwards — for example a version
+# that drops the signed provenance its predecessor had. That downgrade is the
+# signature of an account takeover republishing under weaker credentials.
+trustPolicy: no-downgrade
 
 # A transitive dependency must come from the registry. Block sub-dependencies
 # that resolve to a git URL, tarball, or local path, which are the usual ways an
@@ -37,3 +34,11 @@ blockExoticSubdeps: true
 # esbuild with GHSA-67mh-4wv8-2f99. Nothing here depends on the old behaviour.
 overrides:
   esbuild@<0.24.3: '>=0.24.3'
+  # @types/node@22.x pins undici-types@6.21.0, which trustPolicy rejects: the 6.x
+  # line published with signed provenance through 6.19.2, then shipped 6.19.3
+  # through 6.21.0 without any, so installing it means accepting weaker trust
+  # evidence than a version already released. Provenance returns in 6.23.0, so
+  # hold the transitive dependency at or above the point it came back. The range
+  # stays open because minimumReleaseAge already keeps resolution off anything
+  # published in the last week.
+  undici-types: '^6.27.0'
