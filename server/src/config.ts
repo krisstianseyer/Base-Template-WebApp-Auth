@@ -35,7 +35,7 @@ const configSchema = z.object({
   SMTP_PORT: z.coerce.number().int().positive().default(1025),
   SMTP_USER: z.string().optional().default(''),
   SMTP_PASS: z.string().optional().default(''),
-  SMTP_SECURE: booleanish.default('false'),
+  SMTP_SECURE: booleanish.default(false),
   EMAIL_FROM: z.string().min(1),
 
   STRIPE_SECRET_KEY: z.string().min(1),
@@ -44,9 +44,9 @@ const configSchema = z.object({
 
   TURNSTILE_SITE_KEY: z.string().min(1),
   TURNSTILE_SECRET_KEY: z.string().min(1),
-  TURNSTILE_DEV_BYPASS: booleanish.default('false'),
+  TURNSTILE_DEV_BYPASS: booleanish.default(false),
 
-  CF_ACCESS_ENABLED: booleanish.default('false'),
+  CF_ACCESS_ENABLED: booleanish.default(false),
   // Required when CF_ACCESS_ENABLED — the assertion header is only meaningful if
   // we can check its signature against the team's JWKS and its `aud` against
   // this specific Access application.
@@ -68,7 +68,7 @@ const configSchema = z.object({
   ADMIN_USERNAME: z.string().optional().default('admin'),
   ADMIN_EMAIL: z.string().optional().default(''),
 
-  HIBP_CHECK_ENABLED: booleanish.default('false'),
+  HIBP_CHECK_ENABLED: booleanish.default(false),
   REDIS_URL: z.string().optional(),
 })
   .refine((data) => !(data.NODE_ENV === 'production' && data.TURNSTILE_DEV_BYPASS), {

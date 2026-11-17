@@ -30,6 +30,11 @@ declare module 'fastify' {
   }
 }
 
+// ponytail: Fastify 5.12 types dropped numeric trustProxy; trust the first n hops instead.
+function trustHops(n: number) {
+  return (_addr: string, hop: number) => hop < n;
+}
+
 export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> {
   const { config, db } = opts;
   const app = Fastify({
@@ -43,7 +48,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
               censor: '[redacted]',
             },
           },
-    trustProxy: config.trustProxy,
+    trustProxy: typeof config.trustProxy === 'number' ? trustHops(config.trustProxy) : config.trustProxy,
     disableRequestLogging: config.NODE_ENV === 'test',
     genReqId: () => crypto.randomUUID(),
     bodyLimit: 65536,

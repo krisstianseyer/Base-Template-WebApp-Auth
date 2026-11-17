@@ -55,7 +55,7 @@ const SENSITIVE_PER_USER = {
 const stepUpSchema = z.object({
   method: z.enum(['totp', 'email_otp', 'recovery', 'webauthn']),
   code: z.string().optional(),
-  response: z.record(z.unknown()).optional(),
+  response: z.record(z.string(), z.unknown()).optional(),
 });
 
 /** Authenticated MFA enrollment/management. All mutations require step-up. */

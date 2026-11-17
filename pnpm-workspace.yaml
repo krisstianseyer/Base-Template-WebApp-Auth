@@ -4,6 +4,14 @@ packages:
   - 'client'
   - 'admin-client'
 
+# GHSA-fc5q-39xc-vjpf (picomatch ReDoS, high): reached only through vite's dev
+# tooling (fdir/picomatch), not shipped runtime code. No patched picomatch
+# (>=4.0.8) is published yet; remove this entry once 4.0.8 exists and is past
+# the minimumReleaseAge window.
+auditConfig:
+  ignoreGhsas:
+    - GHSA-fc5q-39xc-vjpf
+
 allowBuilds:
   argon2: true
   esbuild: true
@@ -42,3 +50,5 @@ overrides:
   # stays open because minimumReleaseAge already keeps resolution off anything
   # published in the last week.
   undici-types: '^6.27.0'
+  # Patched vite (launch-editor bypass) on the same major line the tree uses.
+  vite: '>=7.3.8 <8'

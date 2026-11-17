@@ -17,7 +17,7 @@ const changePwSchema = z.object({
   currentPassword: z.string().min(1),
   newPassword: z.string().min(12).max(1024),
 });
-const webauthnFinishSchema = z.object({ response: z.record(z.unknown()) });
+const webauthnFinishSchema = z.object({ response: z.record(z.string(), z.unknown()) });
 const challengeSchema = z.object({
   method: z.enum(['totp', 'webauthn', 'recovery']),
   code: z.string().optional(),
