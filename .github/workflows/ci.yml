@@ -46,14 +46,14 @@ jobs:
       TURNSTILE_SECRET_KEY: 1x0000000000000000000000000000000AA
       TURNSTILE_DEV_BYPASS: 'true'
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       # No `version:` here on purpose. The root package.json sets
       # "packageManager": "pnpm@11.9.0", and pnpm/action-setup refuses to run
       # when a version is declared in both places (ERR_PNPM_BAD_PM_VERSION),
       # failing the job before install. Let packageManager be the one source of
       # truth so CI and local development cannot drift apart.
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           cache: pnpm
@@ -66,14 +66,14 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       # No `version:` here on purpose. The root package.json sets
       # "packageManager": "pnpm@11.9.0", and pnpm/action-setup refuses to run
       # when a version is declared in both places (ERR_PNPM_BAD_PM_VERSION),
       # failing the job before install. Let packageManager be the one source of
       # truth so CI and local development cannot drift apart.
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           cache: pnpm
@@ -86,7 +86,7 @@ jobs:
     container:
       image: semgrep/semgrep
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Semgrep scan
         # `scan` runs token-less in CI; `--error` fails the job on findings.
         run: semgrep scan --error --config p/default --config p/nodejs --config p/owasp-top-ten --config p/secrets
