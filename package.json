@@ -1,6 +1,6 @@
 {
   "name": "base-template-webapp-auth",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Reusable base template: username auth, MFA, Stripe billing, referrals, isolated admin control plane.",
   "license": "MIT",
