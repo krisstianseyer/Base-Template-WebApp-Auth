@@ -62,8 +62,13 @@ export async function registerAdminAuthRoutes(app: FastifyInstance): Promise<voi
     }
     if (result.status === 'mfa_required') {
       const strong = result.methods.filter((m) => m === 'totp' || m === 'webauthn');
-      await app.startMfaChallenge(req, reply, result.userId, 'admin');
-      return reply.send({ mfaRequired: true, methods: strong });
+      if (strong.length > 0) {
+        await app.startMfaChallenge(req, reply, result.userId, 'admin');
+        return reply.send({ mfaRequired: true, methods: strong });
+      }
+      // Email OTP is not an admin factor. A promoted user who only has email OTP
+      // gets a session that can reach the enrollment routes and nothing else,
+      // instead of a challenge screen with no valid method.
     }
     // No MFA yet (e.g. freshly bootstrapped admin): issue a session so the admin
     // can reach the forced password-change / enrollment routes; requireAdmin
@@ -176,6 +181,7 @@ export async function registerAdminAuthRoutes(app: FastifyInstance): Promise<voi
 
   app.post('/auth/step-up', { config: SENSITIVE_PER_USER }, async (req, reply) => {
     const auth = app.requireAdminSession(req);
+    await app.services.auth.assertStepUpAllowed(auth.user.id);
     const body = parse(challengeSchema, req.body);
     let ok = false;
     if (body.method === 'totp' && body.code) {
@@ -200,7 +206,11 @@ export async function registerAdminAuthRoutes(app: FastifyInstance): Promise<voi
         await app.services.mfa.registerFailedPendingAttempt(pending.id);
       }
     }
-    if (!ok) throw new AppError(401, 'invalid_credentials', GENERIC_AUTH_ERROR);
+    if (!ok) {
+      await app.services.auth.registerStepUpFailure(auth.user.id, req.ip);
+      throw new AppError(401, 'invalid_credentials', GENERIC_AUTH_ERROR);
+    }
+    await app.services.auth.clearStepUpFailures(auth.user.id);
     await app.services.session.markMfaVerified(auth.session.id);
     await app.services.audit.record({
       actorUserId: auth.user.id,

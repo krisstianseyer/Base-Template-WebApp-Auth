@@ -1,0 +1,8 @@
+node_modules
+dist
+coverage
+releases
+docs/design
+pnpm-lock.yaml
+.claude
+server/src/db/migrations/meta

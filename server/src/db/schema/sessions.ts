@@ -21,7 +21,13 @@ export const sessions = pgTable(
     revokedAt: tstz('revoked_at'),
     createdAt: createdAt(),
   },
-  (t) => [index('sessions_user_idx').on(t.userId)]
+  (t) => [
+    index('sessions_user_idx').on(t.userId),
+    // Retention prunes on these two columns; both predicates are otherwise a
+    // sequential scan of the whole session table.
+    index('sessions_expires_idx').on(t.expiresAt),
+    index('sessions_revoked_idx').on(t.revokedAt),
+  ]
 );
 
 /** Short-lived cookie between password-OK and factor-OK during MFA login. */
@@ -40,7 +46,11 @@ export const mfaPendingTokens = pgTable('mfa_pending_tokens', {
   ip: text('ip'),
   userAgent: text('user_agent'),
   createdAt: createdAt(),
-});
+},
+(t) => [
+  index('mfa_pending_expires_idx').on(t.expiresAt),
+  index('mfa_pending_consumed_idx').on(t.consumedAt),
+]);
 
 export type Session = typeof sessions.$inferSelect;
 export type MfaPendingToken = typeof mfaPendingTokens.$inferSelect;

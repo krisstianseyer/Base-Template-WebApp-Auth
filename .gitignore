@@ -27,9 +27,15 @@ Thumbs.db
 # Test / coverage
 coverage/
 .vitest/
+test-results/
+playwright-report/
+blob-report/
 
 # Drizzle local
 server/drizzle/meta/_journal.local.json
+
+# Local database dumps (PII — ops/backup.sh writes here by default)
+backups/
 
 # Misc
 *.local
@@ -38,3 +44,4 @@ testout.txt
 
 # Claude Code local tooling
 .claude/
+.scratch/

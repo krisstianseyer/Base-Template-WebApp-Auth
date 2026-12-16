@@ -9,8 +9,8 @@ export default defineConfig({
     hookTimeout: 30_000,
     testTimeout: 30_000,
     pool: 'forks',
-    poolOptions: {
-      forks: { singleFork: true },
-    },
+    // Integration tests share one Postgres database and truncate between files,
+    // so files must not run in parallel (Vitest 4 replaced poolOptions.singleFork).
+    fileParallelism: false,
   },
 });

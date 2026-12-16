@@ -34,6 +34,27 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true });
   });
 
+  // Authenticated: the banner on an unverified account calls this. Keyed by
+  // user, not IP, so a shared NAT can't exhaust the budget for everyone.
+  app.post(
+    '/auth/resend-verification',
+    {
+      config: {
+        rateLimit: {
+          max: 3,
+          timeWindow: 15 * 60_000,
+          keyGenerator: (req: import('fastify').FastifyRequest) =>
+            req.auth?.user.id ?? req.ip,
+        },
+      },
+    },
+    async (req, reply) => {
+      const auth = app.authenticate(req);
+      await app.services.auth.resendVerification(auth.user.id);
+      return reply.send({ ok: true });
+    },
+  );
+
   app.post('/auth/login', { config: SENSITIVE }, async (req, reply) => {
     const body = parse(loginSchema, req.body);
     await app.assertTurnstile(req);

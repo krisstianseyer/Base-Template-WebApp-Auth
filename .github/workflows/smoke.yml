@@ -1,0 +1,44 @@
+name: Smoke
+
+# Unauthenticated checks against the deployed app: is it up, is the database
+# reachable through it, do both SPAs serve, does the host separation hold, do the
+# security headers survive the edge? Fails the run on any regression.
+#
+# Configure the repository secrets SMOKE_APP_URL (e.g. https://app.example.com)
+# and SMOKE_ADMIN_URL. Until they exist the job exits green with a notice, so a
+# fresh fork is not red by default. Run it by hand from the Actions tab with the
+# optional URL inputs to check a staging deployment.
+
+on:
+  schedule:
+    - cron: '17 13 * * *'
+  workflow_dispatch:
+    inputs:
+      app_url:
+        description: Public app URL (defaults to the SMOKE_APP_URL secret)
+        required: false
+      admin_url:
+        description: Admin URL (defaults to the SMOKE_ADMIN_URL secret)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    env:
+      SMOKE_APP_URL: ${{ github.event.inputs.app_url || secrets.SMOKE_APP_URL }}
+      SMOKE_ADMIN_URL: ${{ github.event.inputs.admin_url || secrets.SMOKE_ADMIN_URL }}
+      SMOKE_PROD: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+      - name: Note when unconfigured
+        if: env.SMOKE_APP_URL == ''
+        run: echo "::notice::SMOKE_APP_URL / SMOKE_ADMIN_URL secrets are not set; nothing to check."
+      - name: Run smoke checks
+        if: env.SMOKE_APP_URL != ''
+        run: node scripts/smoke.mjs

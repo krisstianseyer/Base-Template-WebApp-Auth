@@ -5,7 +5,7 @@ export default defineConfig({
   out: './src/db/migrations',
   dialect: 'postgresql',
   dbCredentials: {
-    url: process.env.DATABASE_URL ?? 'postgres://auth:auth@localhost:5432/auth_template',
+    url: process.env.DATABASE_URL ?? 'postgres://auth:auth@localhost:16020/auth_template',
   },
   casing: 'snake_case',
   verbose: true,

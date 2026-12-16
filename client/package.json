@@ -1,0 +1,25 @@
+{
+  "name": "@auth-template/client",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc -b && vite build",
+    "typecheck": "vue-tsc -b --noEmit"
+  },
+  "dependencies": {
+    "@auth-template/shared": "workspace:*",
+    "@simplewebauthn/browser": "^14.0.0",
+    "vue": "^3.5.45",
+    "vue-router": "^4.5.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@vitejs/plugin-vue": "^6.0.11",
+    "tailwindcss": "^4.0.0",
+    "typescript": "^5.6.3",
+    "vite": "^7.3.8",
+    "vue-tsc": "^3.3.14"
+  }
+}

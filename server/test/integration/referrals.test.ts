@@ -69,7 +69,7 @@ describe('referral capture /r/<code> (no DB needed)', () => {
     // signup instead. Both requests here get a 302 + a ref cookie.
     const res = await t.app.inject({ method: 'GET', url: '/r/nope' });
     expect(res.statusCode).toBe(302);
-    expect(res.headers.location).toContain('/register');
+    expect(res.headers.location).toContain('/signup');
     const cookie = res.cookies.find((c) => c.name === 'ref');
     expect(cookie?.value).toBe('nope');
   });

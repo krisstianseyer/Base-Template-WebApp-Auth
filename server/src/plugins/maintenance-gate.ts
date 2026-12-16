@@ -15,10 +15,13 @@ export const maintenanceGate = fp(async function maintenanceGate(app: FastifyIns
     // Strip the query string first — otherwise `/api/anything?next=/health`
     // would read as a health check and skip the gate entirely.
     const path = req.url.split('?', 1)[0]!;
-    if (path.endsWith('/health')) return;
+    // `/status` must stay reachable during maintenance so clients can show the
+    // maintenance notice instead of a generic 503/unreachable error.
+    if (path.endsWith('/health') || path.endsWith('/status')) return;
     const enabled = await app.services.settings.get('maintenance_mode');
     if (enabled) {
-      return reply.code(503).send({ error: 'maintenance', message: 'Service is temporarily down for maintenance' });
+      const message = await app.services.settings.get('maintenance_message');
+      return reply.code(503).send({ error: 'maintenance', message });
     }
   });
 });

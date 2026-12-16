@@ -153,4 +153,42 @@ describe.skipIf(!dbUp)('admin comp credits fund paid-plan access (needs Postgres
     expect(await c.compBalance(u.userId)).toBe(1000);
     await expect(c.revokeComp(u.userId, u.userId, 0, 'x')).rejects.toThrow(/positive/i);
   });
+
+  it('admin comps carry no Stripe id, expire, and refuse Stripe-only actions', async () => {
+    const u = await registerVerifyLogin(t);
+    await t.app.services.admin.compSubscription(
+      u.userId,
+      u.userId,
+      new Date(Date.now() + DAY_MS),
+      'pro',
+    );
+
+    const [row] = await t.db
+      .select()
+      .from(subscriptions)
+      .where(eq(subscriptions.userId, u.userId));
+    expect(row!.source).toBe('admin_comp');
+    expect(row!.stripeSubscriptionId).toBeNull();
+    expect(await t.app.services.billing.currentPlanCode(u.userId)).toBe('pro');
+
+    // Stripe-only actions must fail fast instead of sending a fake id to Stripe.
+    await expect(t.app.services.admin.pauseSubscription(u.userId, u.userId)).rejects.toThrow(
+      /no Stripe subscription/i,
+    );
+    await expect(
+      t.app.services.admin.changeSubscriptionTier(u.userId, u.userId, 'business'),
+    ).rejects.toThrow(/no Stripe subscription/i);
+
+    // Once the comp date passes, access lapses: status alone must not grant it.
+    await t.db
+      .update(subscriptions)
+      .set({ compedUntil: new Date(Date.now() - HOUR_MS) })
+      .where(eq(subscriptions.id, row!.id));
+    expect(await t.app.services.billing.currentPlanCode(u.userId)).toBe('free');
+
+    // ...and it is never burnable against a credit balance.
+    const before = await t.app.services.credit.compBalance(u.userId);
+    await t.app.services.credit.burnComp(new Date(), u.userId);
+    expect(await t.app.services.credit.compBalance(u.userId)).toBe(before);
+  });
 });

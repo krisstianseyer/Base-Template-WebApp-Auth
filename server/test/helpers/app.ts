@@ -62,6 +62,7 @@ export async function createTestApp(opts: CreateTestAppOptions = {}): Promise<Te
 export async function resetDatabase(db: Database): Promise<void> {
   await db.execute(sql`
     TRUNCATE TABLE
+      broadcasts,
       audit_log, credit_ledger, referral_attributions, referral_codes,
       referral_program_config, payments, stripe_webhook_events, subscriptions,
       stripe_customers, plans, recovery_codes, email_otp_codes,

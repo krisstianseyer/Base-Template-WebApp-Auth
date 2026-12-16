@@ -30,7 +30,6 @@ export interface RenderedEmail {
   text: string;
 }
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 export const TEMPLATES = {
   verification: verificationEmail,
   'password-reset': passwordResetEmail,

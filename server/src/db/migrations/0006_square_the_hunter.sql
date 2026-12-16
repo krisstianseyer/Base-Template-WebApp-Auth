@@ -1,0 +1,1 @@
+ALTER TABLE "credit_ledger" ADD COLUMN "expires_at" timestamp with time zone;

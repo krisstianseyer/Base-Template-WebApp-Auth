@@ -14,7 +14,7 @@ import { nextIp, registerVerifyLogin } from '../helpers/flows';
 import { bootstrapAdmin } from '../../src/cli/bootstrap-admin';
 
 const dbUp = await isPostgresReachable();
-const ADMIN_ORIGIN = 'http://localhost:5174';
+const ADMIN_ORIGIN = 'http://localhost:16500';
 
 function fakeStripe(): Stripe {
   return {

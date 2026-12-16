@@ -1,4 +1,5 @@
-import { and, eq, ne, sql } from 'drizzle-orm';
+import { and, eq, gt, ne, sql } from 'drizzle-orm';
+import type { Stripe } from 'stripe';
 import type { Database } from '../db/client';
 import type { AppConfig } from '../config';
 import {
@@ -11,11 +12,15 @@ import {
   emailOtpCodes,
   emailVerificationTokens,
   subscriptions,
+  stripeCustomers,
+  mfaPendingTokens,
+  sessions,
 } from '../db/schema/index';
 import { hashPassword, verifyPassword } from '../lib/password';
+import { STRIPE_GOOD_STATUS } from '../lib/subscription';
 import { isPasswordBreached } from '../lib/password-breach';
 import { generateToken, hashToken } from '../lib/crypto';
-import { badRequest, conflict, notFound } from '../lib/errors';
+import { badRequest, conflict, isUniqueViolation, notFound } from '../lib/errors';
 import { DAY, LIFETIMES } from '../lib/durations';
 import type { EmailService } from './email.service';
 import type { AuditService } from './audit.service';
@@ -27,6 +32,7 @@ import type { FastifyBaseLogger } from 'fastify';
 export interface UserDeps {
   db: Database;
   config: AppConfig;
+  stripe: Stripe;
   email: EmailService;
   audit: AuditService;
   session: SessionService;
@@ -39,7 +45,7 @@ export interface UserDeps {
 const MAX_EMAILS_PER_USER = 5;
 
 export function createUserService(deps: UserDeps) {
-  const { db, config, email, audit, session, settings, auth, log } = deps;
+  const { db, config, stripe, email, audit, session, settings, auth, log } = deps;
 
   async function listEmails(userId: string) {
     return db
@@ -91,8 +97,9 @@ export function createUserService(deps: UserDeps) {
           .values({ userId, email: emailNorm, isPrimary: false, isVerified: false })
           .returning({ id: userEmails.id });
         created = { id: ue!.id };
-      } catch {
-        throw genericFail();
+      } catch (err) {
+        if (isUniqueViolation(err)) throw genericFail();
+        throw err;
       }
       const token = generateToken(32);
       await db.insert(emailVerificationTokens).values({
@@ -217,8 +224,11 @@ export function createUserService(deps: UserDeps) {
             .set({ username: newUsername, usernameChangedAt: now })
             .where(eq(users.id, userId));
         });
-      } catch {
-        throw conflict('username_unavailable', 'That username is not available');
+      } catch (err) {
+        if (isUniqueViolation(err)) {
+          throw conflict('username_unavailable', 'That username is not available');
+        }
+        throw err;
       }
 
       const [primary] = await db
@@ -291,7 +301,8 @@ export function createUserService(deps: UserDeps) {
       if (primary) await email.send(primary.email, 'account-deleted', { username: user.username });
 
       await db.transaction(async (tx) => {
-        // Scrub identity + credentials.
+        // Scrub identity + credentials. The row itself is kept (anonymized) so
+        // audit, referral and credit history keep a non-PII reference.
         await tx
           .update(users)
           .set({
@@ -301,6 +312,8 @@ export function createUserService(deps: UserDeps) {
             deletedAt: new Date(),
             failedLoginCount: 0,
             lockedUntil: null,
+            stepUpFailedCount: 0,
+            stepUpLockedUntil: null,
           })
           .where(eq(users.id, userId));
         await tx.delete(userEmails).where(eq(userEmails.userId, userId));
@@ -308,16 +321,57 @@ export function createUserService(deps: UserDeps) {
         await tx.delete(webauthnCredentials).where(eq(webauthnCredentials.userId, userId));
         await tx.delete(recoveryCodes).where(eq(recoveryCodes.userId, userId));
         await tx.delete(emailOtpCodes).where(eq(emailOtpCodes.userId, userId));
+        await tx.delete(mfaPendingTokens).where(eq(mfaPendingTokens.userId, userId));
       });
 
       // Revoke all sessions (defense in depth; resolve() already rejects non-active).
       await session.revokeAll(userId);
 
-      // Cancel any live subscription downstream (billing service handles Stripe).
+      // Stop future charges at the source. Deleting the account must not keep a
+      // live Stripe subscription renewing against a customer we can no longer
+      // identify; cancel at period end so paid time is still honoured, and clear
+      // the PII Stripe holds (we keep the customer id for accounting).
+      const stripeSubs = await db
+        .select()
+        .from(subscriptions)
+        .where(and(eq(subscriptions.userId, userId), eq(subscriptions.source, 'stripe')));
+      for (const sub of stripeSubs) {
+        if (!sub.stripeSubscriptionId) continue;
+        if (STRIPE_GOOD_STATUS.has(sub.status) && !sub.cancelAtPeriodEnd) {
+          try {
+            await stripe.subscriptions.update(sub.stripeSubscriptionId, {
+              cancel_at_period_end: true,
+              metadata: { deletedAccount: userId },
+            });
+          } catch (err) {
+            log.error({ err, userId }, 'could not cancel Stripe subscription during account deletion');
+          }
+        }
+      }
       await db
         .update(subscriptions)
         .set({ cancelAtPeriodEnd: true })
-        .where(and(eq(subscriptions.userId, userId), ne(subscriptions.status, 'canceled')));
+        .where(
+          and(
+            eq(subscriptions.userId, userId),
+            eq(subscriptions.source, 'stripe'),
+            ne(subscriptions.status, 'canceled'),
+          ),
+        );
+
+      const [customer] = await db
+        .select()
+        .from(stripeCustomers)
+        .where(eq(stripeCustomers.userId, userId))
+        .limit(1);
+      // `comp_` ids were the old fake comp sentinel; they have no Stripe object.
+      if (customer?.stripeCustomerId && !customer.stripeCustomerId.startsWith('comp_')) {
+        try {
+          await stripe.customers.update(customer.stripeCustomerId, { email: '', name: '' });
+        } catch (err) {
+          log.error({ err, userId }, 'could not scrub Stripe customer during account deletion');
+        }
+      }
 
       await audit.record({
         actorUserId: userId,
@@ -331,11 +385,12 @@ export function createUserService(deps: UserDeps) {
     /** Count of active users seen within the "active user" window. */
     async activeUserCount(): Promise<number> {
       const days = await settings.get('active_user_days');
+      const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
       const [row] = await db
-        .select({ n: sql<number>`count(distinct ${users.id})::int` })
-        .from(users)
-        .where(and(eq(users.status, 'active')));
-      void days;
+        .select({ n: sql<number>`count(distinct ${sessions.userId})::int` })
+        .from(sessions)
+        .innerJoin(users, eq(users.id, sessions.userId))
+        .where(and(eq(users.status, 'active'), gt(sessions.lastSeenAt, cutoff)));
       return row?.n ?? 0;
     },
   };

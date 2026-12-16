@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import '../lib/env';
 import { loadConfig } from '../config';
 import { getDb, closeDb } from './client';
 import { plans, referralProgramConfig } from './schema/index';
@@ -53,7 +53,6 @@ async function run(): Promise<void> {
     });
   }
 
-  // eslint-disable-next-line no-console
   console.log('seed complete');
   await closeDb();
 }

@@ -62,7 +62,12 @@ export const adminGuard = fp(async function adminGuard(app: FastifyInstance) {
     async function requireAdminEnroll(req: FastifyRequest): Promise<AuthContext> {
       const auth = app.requireAdminSession(req);
       const methods = await app.services.mfa.enrolledMethods(auth.user.id);
-      if (methods.length === 0) return auth;
+      // Only a *strong* factor counts here. A user promoted after enrolling
+      // email OTP on the public side has methods.length > 0 but no acceptable
+      // admin factor, and requiring step-up would deadlock them out of the one
+      // route that can fix it.
+      const strong = methods.filter((m) => m === 'totp' || m === 'webauthn');
+      if (strong.length === 0) return auth;
       const verifiedAt = auth.session.mfaVerifiedAt?.getTime() ?? 0;
       if (Date.now() - verifiedAt > STEP_UP_MAX_AGE_MS) {
         throw new AppError(403, 'mfa_stale', 'Re-verify your second factor to continue');

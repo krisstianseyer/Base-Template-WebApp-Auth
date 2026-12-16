@@ -6,6 +6,7 @@ import { registerSendEmailWorker } from './send-email.job';
 import { registerMatureCreditsWorker } from './mature-credits.job';
 import { registerCompBurnWorker } from './comp-burn.job';
 import { registerBroadcastWorker } from './broadcast.job';
+import { registerRetentionWorker } from './retention.job';
 
 let boss: PgBoss | null = null;
 
@@ -14,6 +15,7 @@ export const QUEUES = {
   matureCredits: 'mature-credits',
   compBurn: 'comp-burn',
   broadcast: 'broadcast',
+  retention: 'retention',
 } as const;
 
 /** Returns the running pg-boss instance, or null if the queue isn't started. */
@@ -38,11 +40,13 @@ export async function startQueue(
   await boss.createQueue(QUEUES.matureCredits);
   await boss.createQueue(QUEUES.compBurn);
   await boss.createQueue(QUEUES.broadcast);
+  await boss.createQueue(QUEUES.retention);
   if (services) {
     await registerSendEmailWorker(boss, config, log);
     await registerMatureCreditsWorker(boss, services.credit, log, services.settings);
     await registerCompBurnWorker(boss, services.credit, log, services.settings);
     await registerBroadcastWorker(boss, services.db, services.email, log);
+    await registerRetentionWorker(boss, services.retention, log);
   }
   log.info('pg-boss started');
   return boss;

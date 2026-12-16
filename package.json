@@ -1,6 +1,6 @@
 {
   "name": "base-template-webapp-auth",
-  "version": "0.1.1",
+  "version": "1.0.0",
   "private": true,
   "description": "Reusable base template: username auth, MFA, Stripe billing, referrals, isolated admin control plane.",
   "license": "MIT",
@@ -10,20 +10,38 @@
   },
   "scripts": {
     "dev": "pnpm --filter @auth-template/server dev",
+    "start": "pnpm --filter @auth-template/server start",
     "dev:client": "pnpm --filter @auth-template/client dev",
     "dev:admin": "pnpm --filter @auth-template/admin-client dev",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "test:server": "pnpm --filter @auth-template/server test",
-    "lint": "pnpm -r lint",
+    "test:e2e": "playwright test",
+    "test:backup": "node scripts/backup-drill.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "typecheck": "pnpm -r typecheck",
     "migrate": "pnpm --filter @auth-template/server migrate",
     "migrate:generate": "pnpm --filter @auth-template/server migrate:generate",
     "seed": "pnpm --filter @auth-template/server seed",
+    "seed:e2e": "pnpm --filter @auth-template/server seed:e2e",
     "cli": "pnpm --filter @auth-template/server cli"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@playwright/test": "^1.65.1",
+    "@types/pg": "^8.20.0",
+    "eslint": "^9.39.5",
+    "eslint-config-prettier": "^10.1.9",
+    "eslint-plugin-vue": "^10.13.0",
+    "globals": "^15.15.0",
+    "pg": "^8.22.0",
+    "prettier": "^3.10.1",
     "typescript": "^5.6.3",
-    "vite": "^7.3.8"
+    "typescript-eslint": "^8.74.0",
+    "vite": "^7.3.8",
+    "vue-eslint-parser": "^10.4.2"
   }
 }

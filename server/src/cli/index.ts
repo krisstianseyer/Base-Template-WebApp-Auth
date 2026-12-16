@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import '../lib/env';
 import { Command } from 'commander';
 import { loadConfig } from '../config';
 import { getDb, closeDb } from '../db/client';

@@ -4,6 +4,7 @@ import type { AppConfig } from '../config';
 import type { Database } from '../db/client';
 import { createAuditService } from './audit.service';
 import { createSettingsService } from './settings.service';
+import { createRetentionService } from './retention.service';
 import { createSessionService } from './session.service';
 import { createEmailService } from './email.service';
 import { createAuthService } from './auth.service';
@@ -34,14 +35,15 @@ export function buildServices(ctx: ServiceContext) {
 
   const audit = createAuditService(db);
   const settings = createSettingsService(db);
+  const retention = createRetentionService({ db, settings });
   const session = createSessionService(db);
   const email = createEmailService({ config, log, transport: ctx.emailTransport });
   const mfa = createMfaService({ db, config, email, audit });
   const auth = createAuthService({ db, config, email, audit, session, settings, log });
   // Bridge: login uses real enrollment state without a construction-time cycle.
   auth.enrolledMfaMethods = mfa.enrolledMethods;
-  const user = createUserService({ db, config, email, audit, session, settings, auth, log });
   const stripe = ctx.stripe ?? createStripe(config);
+  const user = createUserService({ db, config, stripe, email, audit, session, settings, auth, log });
   const billing = createBillingService({ db, config, stripe, email, audit });
   const referral = createReferralService({ db, config, email, audit });
   const credit = createCreditService({ db, config, stripe, email, audit, billing });
@@ -68,6 +70,7 @@ export function buildServices(ctx: ServiceContext) {
     credit,
     admin,
     stripe,
+    retention,
   };
 }
 

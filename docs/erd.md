@@ -9,7 +9,8 @@ are AES-256-GCM encrypted.
 
 - **users** (id, username `citext` UNIQUE, password_hash, role `user|admin`,
   status `active|disabled|deleted`, must_change_password, username_changed_at,
-  locked_until, failed_login_count, deleted_at)
+  locked_until, failed_login_count, step_up_failed_count, step_up_locked_until,
+  deleted_at)
 - **username_history** (user_id → users, old_username `citext`, new_username,
   reserved_until, changed_at) — old names blocked for reuse until `reserved_until`.
 - **user_emails** (user_id → users, email `citext`, is_verified, is_primary,
@@ -43,8 +44,10 @@ are AES-256-GCM encrypted.
 - **plans** (code `free|pro|business`, name, stripe_price_id (null for free),
   features jsonb, active)
 - **stripe_customers** (user_id UNIQUE, stripe_customer_id UNIQUE)
-- **subscriptions** (user_id, plan_id → plans, stripe_subscription_id UNIQUE,
-  status, current_period_end, cancel_at_period_end, comped_until)
+- **subscriptions** (user_id, plan_id → plans, source `stripe|admin_comp|credit_comp|perk`,
+  stripe_subscription_id UNIQUE (NULL unless `source='stripe'`), status,
+  current_period_end, cancel_at_period_end, comped_until) — access = good Stripe
+  status for `stripe` rows, `comped_until > now()` for internal grants.
 - **stripe_webhook_events** (stripe_event_id UNIQUE, type, processed_at, payload
   jsonb) — idempotency via insert-first.
 - **payments** (user_id, stripe_invoice_id UNIQUE, amount_cents, currency,
@@ -58,8 +61,8 @@ are AES-256-GCM encrypted.
   `pending|qualified|credited|voided`)
 - **credit_ledger** (user_id, amount_cents, currency, type
   `referral|admin_grant|admin_revoke|applied_to_stripe`, status
-  `pending|payable|paid|voided`, hold_until, reason, referral_attribution_id
-  UNIQUE-where-set, actor_user_id, status_changed_at)
+  `pending|payable|paid|voided`, hold_until, expires_at, reason,
+  referral_attribution_id UNIQUE-where-set, actor_user_id, status_changed_at)
 - **referral_program_config** (singleton: qualifying_plan_ids uuid[],
   credit_amount_cents, hold_days, per_user_cap, global_cap, credit_expiry_days,
   stacking_allowed)

@@ -1,6 +1,7 @@
 import fp from 'fastify-plugin';
 import type { FastifyInstance } from 'fastify';
 import { getConfig } from '../config';
+import { AppError } from '../lib/errors';
 
 /**
  * Error tracking hook. No-op unless SENTRY_DSN is configured. Kept intentionally
@@ -18,6 +19,8 @@ export const errorTracking = fp(async function errorTracking(app: FastifyInstanc
   });
 
   app.addHook('onError', async (_req, _reply, error) => {
+    // Expected 4xx are not incidents; logging every 401/404 drowned the signal.
+    if (error instanceof AppError && error.statusCode < 500) return;
     app.captureException(error);
   });
 

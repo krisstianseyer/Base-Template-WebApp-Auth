@@ -5,11 +5,9 @@ import {
   verifyRegistrationResponse,
   generateAuthenticationOptions,
   verifyAuthenticationResponse,
+  type RegistrationResponseJSON,
+  type AuthenticationResponseJSON,
 } from '@simplewebauthn/server';
-import type {
-  RegistrationResponseJSON,
-  AuthenticationResponseJSON,
-} from '@simplewebauthn/types';
 import type { Database } from '../db/client';
 import type { AppConfig } from '../config';
 import {
@@ -179,10 +177,17 @@ export function createMfaService(deps: MfaDeps) {
 
   /** Absolute TOTP counter the code belongs to, or null if it doesn't validate. */
   function totpStep(secretBase32: string, code: string): number | null {
-    const totp = newTotp(OTPAuth.Secret.fromBase32(secretBase32));
-    const delta = totp.validate({ token: code, window: TOTP_WINDOW });
-    if (delta === null) return null;
-    return Math.floor(Date.now() / 1000 / TOTP_PERIOD) + delta;
+    // otpauth compares buffers of equal length and throws on anything that is not
+    // a 6-digit token (e.g. a pasted recovery code or a half-typed code).
+    if (!/^\d{6}$/.test(code)) return null;
+    try {
+      const totp = newTotp(OTPAuth.Secret.fromBase32(secretBase32));
+      const delta = totp.validate({ token: code, window: TOTP_WINDOW });
+      if (delta === null) return null;
+      return Math.floor(Date.now() / 1000 / TOTP_PERIOD) + delta;
+    } catch {
+      return null;
+    }
   }
 
   function verifyTotpCode(secretBase32: string, code: string): boolean {
@@ -295,7 +300,14 @@ export function createMfaService(deps: MfaDeps) {
     if (row.attemptCount >= 5) throw tooManyRequests('Too many attempts; request a new code');
     const match = safeEqual(row.codeHash, hashToken(code));
     if (!match) {
-      await db.update(emailOtpCodes).set({ attemptCount: row.attemptCount + 1 }).where(eq(emailOtpCodes.id, row.id));
+      // Conditional increment is the lockout: parallel guesses both read
+      // `attemptCount = 4` in the old read-modify-write and slipped past 5.
+      const [bumped] = await db
+        .update(emailOtpCodes)
+        .set({ attemptCount: sql`${emailOtpCodes.attemptCount} + 1` })
+        .where(and(eq(emailOtpCodes.id, row.id), sql`${emailOtpCodes.attemptCount} < 5`))
+        .returning({ attemptCount: emailOtpCodes.attemptCount });
+      if (!bumped) throw tooManyRequests('Too many attempts; request a new code');
       return false;
     }
     await db.update(emailOtpCodes).set({ consumedAt: new Date() }).where(eq(emailOtpCodes.id, row.id));

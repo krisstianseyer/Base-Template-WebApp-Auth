@@ -80,6 +80,7 @@ export async function registerAccountMfaRoutes(app: FastifyInstance): Promise<vo
 
   app.post('/account/step-up', { config: SENSITIVE_PER_USER }, async (req, reply) => {
     const auth = app.authenticate(req);
+    await app.services.auth.assertStepUpAllowed(auth.user.id);
     const body = parse(stepUpSchema, req.body);
     let ok = false;
     if (body.method === 'totp' && body.code) {
@@ -105,7 +106,11 @@ export async function registerAccountMfaRoutes(app: FastifyInstance): Promise<vo
         await app.services.mfa.registerFailedPendingAttempt(pending.id);
       }
     }
-    if (!ok) throw badRequest('mfa_failed', 'Verification failed');
+    if (!ok) {
+      await app.services.auth.registerStepUpFailure(auth.user.id, req.ip);
+      throw badRequest('mfa_failed', 'Verification failed');
+    }
+    await app.services.auth.clearStepUpFailures(auth.user.id);
     await app.services.session.markMfaVerified(auth.session.id);
     return reply.send({ ok: true });
   });

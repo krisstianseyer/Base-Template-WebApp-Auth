@@ -15,6 +15,7 @@ export async function registerBillingRoutes(app: FastifyInstance): Promise<void>
       code: p.code,
       name: p.name,
       priceId: p.stripePriceId,
+      priceCents: p.priceCents,
       features: p.features as Record<string, unknown>,
     }));
     return reply.send({ plans: summaries });
@@ -23,11 +24,12 @@ export async function registerBillingRoutes(app: FastifyInstance): Promise<void>
   app.get('/billing/subscription', async (req, reply) => {
     const auth = app.authenticate(req);
     const code = await app.services.billing.currentPlanCode(auth.user.id);
-    const [row] = await app.db
+    const rows = await app.db
       .select()
       .from(subscriptions)
-      .where(eq(subscriptions.userId, auth.user.id))
-      .limit(1);
+      .where(eq(subscriptions.userId, auth.user.id));
+    // Prefer the Stripe row so the summary never reports an internal comp as the plan.
+    const row = rows.find((r) => r.source === 'stripe') ?? rows[0] ?? null;
     const summary: SubscriptionSummary = {
       planCode: code,
       status: row?.status ?? 'none',

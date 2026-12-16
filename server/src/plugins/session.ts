@@ -115,19 +115,22 @@ export const sessionPlugin = fp<SessionPluginOptions>(async function sessionPlug
     'requireStepUp',
     async function requireStepUp(req: FastifyRequest): Promise<AuthContext> {
       const auth = app.authenticate(req);
+      // A lockout from repeated step-up failures blocks re-auth attempts even if
+      // the session's earlier factor proof is still inside the freshness window.
+      await app.services.auth.assertStepUpAllowed(auth.user.id);
       const methods = await app.services.mfa.enrolledMethods(auth.user.id);
       if (methods.length > 0) {
         const fresh = await app.services.session.isStepUpFresh(
           auth.session.id,
           LIFETIMES.stepUpWindow
         );
-        if (!fresh) throw forbidden('Step-up authentication required');
+        if (!fresh) throw forbidden('Step-up authentication required', 'step_up_required');
         return auth;
       }
       // No MFA enrolled: require password re-entry in the request body.
       const password = (req.body as { password?: string } | undefined)?.password;
       if (!password || !auth.user.passwordHash) {
-        throw forbidden('Password confirmation required');
+        throw forbidden('Password confirmation required', 'password_confirmation_required');
       }
       const ok = await app.services.auth.confirmPassword({
         userId: auth.user.id,

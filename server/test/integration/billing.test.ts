@@ -96,6 +96,22 @@ describe.skipIf(!dbUp)('billing webhook processing (needs Postgres)', () => {
     expect(rows).toHaveLength(1);
   });
 
+  it('processes a concurrently delivered event exactly once', async () => {
+    const u = await registerVerifyLogin(t);
+    await t.db.insert(stripeCustomers).values({ userId: u.userId, stripeCustomerId: 'cus_conc' });
+    const event = {
+      id: 'evt_conc_1',
+      type: 'invoice.payment_failed',
+      data: { object: { id: 'in_conc', customer: 'cus_conc' } },
+    };
+
+    // Two deliveries of the same event race; the conditional claim lets exactly
+    // one of them run the handler.
+    const [a, b] = await Promise.all([post(t, event), post(t, event)]);
+    const processed = [a.json().processed, b.json().processed].filter(Boolean);
+    expect(processed).toHaveLength(1);
+  });
+
   it('blocks checkout until the primary email is verified', async () => {
     // Register without verifying (raw register).
     const reg = await t.app.inject({

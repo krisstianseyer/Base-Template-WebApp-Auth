@@ -11,7 +11,7 @@ import {
 } from '../db/schema/index';
 import { generateBase58 } from '../lib/crypto';
 import { DAY } from '../lib/durations';
-import { badRequest } from '../lib/errors';
+import { badRequest, isUniqueViolation } from '../lib/errors';
 import type { EmailService } from './email.service';
 import type { AuditService } from './audit.service';
 
@@ -121,8 +121,11 @@ export function createReferralService(deps: ReferralDeps) {
           signedUpAt: new Date(),
           status: 'pending',
         });
-      } catch {
-        return; // duplicate attribution (UNIQUE) — silently ignore
+      } catch (err) {
+        // A duplicate attribution (UNIQUE on referred_user_id) is expected and
+        // ignorable; anything else is a real failure and must not be swallowed.
+        if (isUniqueViolation(err)) return;
+        throw err;
       }
       await audit.record({
         actorUserId: referredUserId,
@@ -150,30 +153,83 @@ export function createReferralService(deps: ReferralDeps) {
         .limit(1);
       if (!attr) return;
 
-      // Per-user cap: number of non-voided referral credits already earned.
-      if (cfg.perUserCap != null) {
-        const [{ n } = { n: 0 }] = await db
-          .select({ n: sql<number>`count(*)::int` })
-          .from(creditLedger)
-          .where(
-            and(
-              eq(creditLedger.userId, attr.referrerUserId),
-              eq(creditLedger.type, 'referral'),
-              sql`${creditLedger.status} <> 'voided'`
-            )
-          );
-        if (n >= cfg.perUserCap) {
-          await db
-            .update(referralAttributions)
-            .set({ status: 'qualified' })
-            .where(eq(referralAttributions.id, attr.id));
-          return;
-        }
+      // Fraud guard runs here, not at signup: at signup the referred account has
+      // no verified address yet, so the shared-email check could only ever
+      // answer "no". This is the first point where both sides are verifiable.
+      if (await sharesVerifiedEmail(attr.referrerUserId, referredUserId)) {
+        await db
+          .update(referralAttributions)
+          .set({ status: 'voided' })
+          .where(eq(referralAttributions.id, attr.id));
+        await audit.record({
+          actorUserId: attr.referrerUserId,
+          actorType: 'system',
+          action: 'referral.void_shared_email',
+          targetType: 'referral_attribution',
+          targetId: attr.id,
+        });
+        return;
       }
 
-      const holdUntil = new Date(Date.now() + cfg.holdDays * DAY);
+      // Caps are enforced inside one transaction that locks the program config
+      // row: a count-then-insert outside a lock let two concurrent invoice.paid
+      // events both pass the last slot.
+      type Outcome = 'credited' | 'global_cap' | 'per_user_cap' | 'skip';
+      let outcome: Outcome;
       try {
-        await db.transaction(async (tx) => {
+        outcome = await db.transaction(async (tx): Promise<Outcome> => {
+          await tx.select({ id: referralProgramConfig.id }).from(referralProgramConfig).limit(1).for('update');
+
+          const [fresh] = await tx
+            .select({ status: referralAttributions.status })
+            .from(referralAttributions)
+            .where(eq(referralAttributions.id, attr.id))
+            .limit(1);
+          if (fresh?.status !== 'pending') return 'skip';
+
+          // Global cap: total non-voided referral credits across the program.
+          if (cfg.globalCap != null) {
+            const [{ n } = { n: 0 }] = await tx
+              .select({ n: sql<number>`count(*)::int` })
+              .from(creditLedger)
+              .where(and(eq(creditLedger.type, 'referral'), sql`${creditLedger.status} <> 'voided'`));
+            if (n >= cfg.globalCap) {
+              await tx
+                .update(referralAttributions)
+                .set({ status: 'qualified' })
+                .where(eq(referralAttributions.id, attr.id));
+              return 'global_cap';
+            }
+          }
+
+          // Per-user cap: number of non-voided referral credits already earned.
+          if (cfg.perUserCap != null) {
+            const [{ n } = { n: 0 }] = await tx
+              .select({ n: sql<number>`count(*)::int` })
+              .from(creditLedger)
+              .where(
+                and(
+                  eq(creditLedger.userId, attr.referrerUserId),
+                  eq(creditLedger.type, 'referral'),
+                  sql`${creditLedger.status} <> 'voided'`,
+                ),
+              );
+            if (n >= cfg.perUserCap) {
+              await tx
+                .update(referralAttributions)
+                .set({ status: 'qualified' })
+                .where(eq(referralAttributions.id, attr.id));
+              return 'per_user_cap';
+            }
+          }
+
+          const holdUntil = new Date(Date.now() + cfg.holdDays * DAY);
+          // Expiry starts when the hold ends: a credit that never became payable
+          // can't expire before it matured.
+          const expiresAt =
+            cfg.creditExpiryDays != null
+              ? new Date(holdUntil.getTime() + cfg.creditExpiryDays * DAY)
+              : null;
           await tx.insert(creditLedger).values({
             userId: attr.referrerUserId,
             amountCents: cfg.creditAmountCents,
@@ -181,15 +237,30 @@ export function createReferralService(deps: ReferralDeps) {
             type: 'referral',
             status: 'pending',
             holdUntil,
+            expiresAt,
             referralAttributionId: attr.id,
           });
           await tx
             .update(referralAttributions)
             .set({ status: 'qualified' })
             .where(eq(referralAttributions.id, attr.id));
+          return 'credited';
         });
-      } catch {
-        return; // duplicate credit for this attribution — ignore
+      } catch (err) {
+        if (isUniqueViolation(err)) return; // credit already exists for this attribution
+        throw err;
+      }
+
+      if (outcome === 'skip' || outcome === 'per_user_cap') return;
+      if (outcome === 'global_cap') {
+        await audit.record({
+          actorUserId: attr.referrerUserId,
+          actorType: 'system',
+          action: 'referral.global_cap_reached',
+          targetType: 'referral_attribution',
+          targetId: attr.id,
+        });
+        return;
       }
 
       const [primary] = await db
@@ -256,6 +327,20 @@ export function createReferralService(deps: ReferralDeps) {
         code,
         shareUrl: `${config.APP_URL}/r/${code}`,
         attributions: attrs,
+        // Everything marketing copy needs, so the landing page renders the live
+        // programme instead of hard-coded percentages and amounts.
+        program: {
+          creditAmountCents: cfg?.creditAmountCents ?? 0,
+          holdDays: cfg?.holdDays ?? 0,
+          creditExpiryDays: cfg?.creditExpiryDays ?? null,
+          perUserCap: cfg?.perUserCap ?? null,
+          globalCap: cfg?.globalCap ?? null,
+          stackingAllowed: cfg?.stackingAllowed ?? false,
+          refereeRewardCents: cfg?.refereeRewardCents ?? 0,
+          perkDaysPerCredit: cfg?.perkDaysPerCredit ?? 0,
+          perkPlanCode: cfg?.perkPlanCode ?? 'pro',
+          currency: config.currency,
+        },
         perk: { daysPerCredit: cfg?.perkDaysPerCredit ?? 0, planCode: cfg?.perkPlanCode ?? 'pro' },
       };
     },

@@ -64,10 +64,16 @@ export function createSessionService(db: Database) {
       if (s.lastSeenAt.getTime() + idleMs <= now) return null;
       if (row.users.status !== 'active') return null;
 
-      await db
-        .update(sessions)
-        .set({ lastSeenAt: new Date() })
-        .where(eq(sessions.id, s.id));
+      // Sliding idle window, but don't write on every single request: a busy
+      // session would issue one UPDATE per API call. A minute of granularity is
+      // well below the shortest idle window (30 minutes for admin).
+      const lastSeen = s.lastSeenAt.getTime();
+      if (lastSeen + 60_000 < now) {
+        await db
+          .update(sessions)
+          .set({ lastSeenAt: new Date() })
+          .where(eq(sessions.id, s.id));
+      }
 
       return { session: { ...s, lastSeenAt: new Date() }, user: row.users };
     },

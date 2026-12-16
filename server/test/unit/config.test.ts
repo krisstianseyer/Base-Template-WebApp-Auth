@@ -9,8 +9,8 @@ describe('config', () => {
     const config = loadConfig();
     expect(config.NODE_ENV).toBe('test');
     expect(config.currency).toBe('usd');
-    expect(config.appOrigin.host).toBe('localhost:5173');
-    expect(config.adminOrigin.host).toBe('localhost:5174');
+    expect(config.appOrigin.host).toBe('localhost:16000');
+    expect(config.adminOrigin.host).toBe('localhost:16500');
   });
 
   it('rejects a missing required secret', () => {

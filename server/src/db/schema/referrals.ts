@@ -58,7 +58,10 @@ export const referralAttributions = pgTable(
     status: text('status', { enum: attributionStatus }).notNull().default('pending'),
     createdAt: createdAt(),
   },
-  (t) => [index('referral_attributions_referrer_idx').on(t.referrerUserId)]
+  (t) => [
+    index('referral_attributions_referrer_idx').on(t.referrerUserId),
+    index('referral_attributions_created_idx').on(t.createdAt),
+  ]
 );
 
 export const creditLedger = pgTable(
@@ -73,6 +76,8 @@ export const creditLedger = pgTable(
     type: text('type', { enum: creditType }).notNull(),
     status: text('status', { enum: creditStatus }).notNull().default('pending'),
     holdUntil: tstz('hold_until'),
+    // When a payable credit stops being redeemable (program `credit_expiry_days`).
+    expiresAt: tstz('expires_at'),
     reason: text('reason'),
     referralAttributionId: uuid('referral_attribution_id').references(
       () => referralAttributions.id
@@ -88,6 +93,7 @@ export const creditLedger = pgTable(
       .where(sql`${t.referralAttributionId} is not null`),
     index('credit_ledger_user_idx').on(t.userId),
     index('credit_ledger_status_idx').on(t.status),
+    index('credit_ledger_created_idx').on(t.createdAt),
   ]
 );
 

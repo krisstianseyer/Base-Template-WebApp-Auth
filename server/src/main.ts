@@ -1,9 +1,10 @@
-import 'dotenv/config';
+import './lib/env';
 import type { FastifyBaseLogger } from 'fastify';
 import { loadConfig, type AppConfig } from './config';
 import { getDb, closeDb } from './db/client';
 import { buildApp } from './app';
 import { startQueue, stopQueue } from './jobs/queue';
+import { closeRateLimitRedis } from './lib/rate-limit-store';
 
 /**
  * Deployment postures that weaken a security control without being wrong in
@@ -16,7 +17,7 @@ function warnOnRiskyProductionConfig(config: AppConfig, log: FastifyBaseLogger):
   if (!config.isProduction) return;
   if (config.trustProxy === true) {
     log.warn(
-      'TRUST_PROXY=true believes X-Forwarded-* from any peer: rate-limit keys and the admin host check can be spoofed by anyone reaching the origin. Set it to your proxy hop count or your proxy IPs.'
+      'TRUST_PROXY=true believes X-Forwarded-* from any peer: rate-limit keys and the admin host check can be spoofed by anyone reaching the origin. Set it to your proxy IPs/CIDRs instead.'
     );
   }
   if (!config.CF_ACCESS_ENABLED) {
@@ -27,6 +28,11 @@ function warnOnRiskyProductionConfig(config: AppConfig, log: FastifyBaseLogger):
   if (!config.REDIS_URL) {
     log.warn(
       'REDIS_URL unset: rate limits are per-instance. With more than one instance behind a load balancer an attacker bypasses them by spreading requests. Harmless on a single instance.'
+    );
+  }
+  if (config.SENTRY_DSN) {
+    log.warn(
+      'SENTRY_DSN is set but no Sentry SDK is installed: errors are written to this process log only, nothing is forwarded. Treat log-based alerts as the source of truth until error-tracking.ts is wired up.'
     );
   }
 }
@@ -46,6 +52,7 @@ async function main(): Promise<void> {
     app.log.info('shutting down');
     await app.close();
     await stopQueue().catch(() => undefined);
+    await closeRateLimitRedis().catch(() => undefined);
     await closeDb().catch(() => undefined);
     process.exit(0);
   };

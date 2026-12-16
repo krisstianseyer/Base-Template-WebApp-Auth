@@ -11,6 +11,7 @@ import { registerAccountMfaRoutes } from './account-mfa';
 import { registerAccountRoutes } from './account';
 import { registerBillingRoutes } from './billing';
 import { registerReferralRoutes } from './referrals';
+import { registerStatusRoutes } from './status';
 import { planGate } from '../../plugins/plan-gate';
 import { maintenanceGate } from '../../plugins/maintenance-gate';
 
@@ -27,7 +28,7 @@ export async function registerPublicRoutes(app: FastifyInstance): Promise<void> 
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
   });
   await app.register(maintenanceGate);
-  await app.register(rateLimitPlugin, { max: 300, timeWindow: 60_000 });
+  await app.register(rateLimitPlugin, { max: 300, timeWindow: 60_000, nameSpace: 'rl-public' });
   await app.register(csrf, { expectedOrigin: app.config.APP_URL });
   await app.register(turnstile);
   await app.register(sessionPlugin, { kind: 'public', secret });
@@ -42,4 +43,5 @@ export async function registerPublicRoutes(app: FastifyInstance): Promise<void> 
   await registerAccountRoutes(app);
   await registerBillingRoutes(app);
   await registerReferralRoutes(app);
+  await registerStatusRoutes(app);
 }

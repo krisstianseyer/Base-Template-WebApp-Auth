@@ -31,8 +31,8 @@ jobs:
     env:
       NODE_ENV: test
       DATABASE_URL: postgres://auth:auth@localhost:5432/auth_template
-      APP_URL: http://localhost:5173
-      ADMIN_URL: http://localhost:5174
+      APP_URL: http://localhost:16000
+      ADMIN_URL: http://localhost:16500
       SESSION_SECRET_PUBLIC: ci-public-session-secret-000000000000
       SESSION_SECRET_ADMIN: ci-admin-session-secret-0000000000000
       TOTP_ENC_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
@@ -58,10 +58,25 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
       - run: pnpm --filter @auth-template/server migrate
       - run: pnpm --filter @auth-template/server seed
       - run: pnpm test
       - run: pnpm typecheck
+      - run: pnpm build
+
+  # Disaster recovery is a test, not a document. Starts throwaway containers,
+  # runs the real ops/backup.sh + ops/restore.sh, and compares a data
+  # fingerprint before and after.
+  backup-drill:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+      - name: Backup/restore round-trip
+        run: node scripts/backup-drill.mjs
 
   audit:
     runs-on: ubuntu-latest

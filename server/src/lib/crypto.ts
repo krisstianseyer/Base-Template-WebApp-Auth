@@ -19,6 +19,11 @@ export function generateToken(bytes = 32): string {
 
 /** Numeric OTP of `digits` length, uniform, zero-padded. */
 export function generateNumericCode(digits: number): string {
+  // 32 random bits cap the usable space at 10 digits; at 10 the rejection limit
+  // computes to 0 and the loop can never terminate.
+  if (!Number.isInteger(digits) || digits < 1 || digits > 9) {
+    throw new Error('generateNumericCode supports 1..9 digits');
+  }
   const max = 10 ** digits;
   // Rejection sampling to avoid modulo bias.
   let n: number;

@@ -3,7 +3,7 @@ import type { LightMyRequestResponse } from 'fastify';
 import { emailVerificationTokens, userEmails } from '../../src/db/schema/index';
 import type { TestApp } from './app';
 
-export const ORIGIN = 'http://localhost:5173';
+export const ORIGIN = 'http://localhost:16000';
 
 /** Default headers so CSRF origin checks pass on mutating requests. */
 export function headers(cookie?: string): Record<string, string> {

@@ -1,0 +1,45 @@
+# Opt-in local edge (`docker compose --profile edge up -d`).
+#
+# Reproduces the deployed same-origin topology: each SPA host serves its own
+# static build and proxies its API namespace to the Fastify server, so cookies,
+# CSRF Origin checks, host-guard and referral capture all behave as in prod.
+#
+# app.localhost:16050   -> Vite 16000, with /api and /r to 16010
+# admin.localhost:16050 -> Vite 16500, with /admin/api to 16010
+# localhost:16050       -> same as app.localhost (fallback for machines where
+#                          *.localhost does not resolve; GET-only smoke checks)
+#
+# For full browser flows set APP_URL=http://app.localhost:16050 and
+# ADMIN_URL=http://admin.localhost:16050 when starting the API, otherwise CSRF
+# Origin will (correctly) reject mutations from the edge origin.
+{
+	auto_https off
+}
+
+:80 {
+	@admin host admin.localhost
+
+	handle @admin {
+		handle /admin/api/* {
+			reverse_proxy host.docker.internal:16010
+		}
+		handle {
+			reverse_proxy host.docker.internal:16500
+		}
+	}
+
+	handle {
+		handle /health {
+			reverse_proxy host.docker.internal:16010
+		}
+		handle /api/* {
+			reverse_proxy host.docker.internal:16010
+		}
+		handle /r/* {
+			reverse_proxy host.docker.internal:16010
+		}
+		handle {
+			reverse_proxy host.docker.internal:16000
+		}
+	}
+}

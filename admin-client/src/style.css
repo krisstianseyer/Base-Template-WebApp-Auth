@@ -1,0 +1,88 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: var(--app-font, Verdana, Geneva, sans-serif);
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+
+  --color-bg: #0b0d10;
+  --color-panel: #14171c;
+  --color-panel-raised: #1a1e24;
+  --color-border: #262b33;
+  --color-text: #e8eaed;
+  --color-text-muted: #8b92a0;
+  --color-amber: var(--accent, #ffb020);
+  --color-amber-text: #ffb020;
+  --color-accent-ink: var(--accent-ink, #111111);
+  --color-danger: #e5484d;
+  --color-success: #3dd68c;
+}
+
+/* Dark stays the base, but state it explicitly so the attribute switch is predictable. */
+[data-theme="dark"] {
+  --color-bg: #0b0d10;
+  --color-panel: #14171c;
+  --color-panel-raised: #1a1e24;
+  --color-border: #262b33;
+  --color-text: #e8eaed;
+  --color-text-muted: #8b92a0;
+  --color-amber: var(--accent, #ffb020);
+  --color-amber-text: #ffb020;
+  --color-danger: #e5484d;
+  --color-success: #3dd68c;
+}
+
+[data-theme="light"] {
+  --color-bg: #f8f9fb;
+  --color-panel: #ffffff;
+  --color-panel-raised: #ebedf0;
+  --color-border: #e5e7eb;
+  --color-text: #111111;
+  --color-text-muted: #5f6673;
+  --color-amber-text: #8a5a00;
+  --color-danger: #c62f35;
+  --color-success: #16794f;
+}
+
+html {
+  color-scheme: dark;
+  font-size: calc(16px * var(--text-scale, 1));
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@keyframes led-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.led-pulse {
+  animation: led-pulse 2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .led-pulse {
+    animation: none;
+  }
+}

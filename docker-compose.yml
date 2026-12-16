@@ -1,13 +1,15 @@
+name: base_template_auth
+
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: base-template-webapp-auth-postgres
+    container_name: Postgres_Base_Template_Auth
     environment:
       POSTGRES_USER: auth
       POSTGRES_PASSWORD: auth
       POSTGRES_DB: auth_template
     ports:
-      - '5432:5432'
+      - '127.0.0.1:16020:5432'
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -18,14 +20,31 @@ services:
 
   mailpit:
     image: axllent/mailpit:latest
-    container_name: base-template-webapp-auth-mailpit
+    container_name: Mailpit_Base_Template_Auth
     ports:
-      - '1025:1025' # SMTP
-      - '8025:8025' # Web UI
+      - '127.0.0.1:16030:1025' # SMTP
+      - '127.0.0.1:16040:8025' # Web UI
     environment:
       MP_MAX_MESSAGES: 5000
       MP_SMTP_AUTH_ACCEPT_ANY: 'true'
       MP_SMTP_AUTH_ALLOW_INSECURE: 'true'
 
+  # Opt-in production-like edge: `docker compose --profile edge up -d`.
+  # Serves app.localhost:16050 and admin.localhost:16050 with the same
+  # same-origin routing the deployed reverse proxy uses. Vite servers and the
+  # API keep running on the host.
+  caddy:
+    image: caddy:2-alpine
+    container_name: Caddy_Base_Template_Auth
+    profiles: ['edge']
+    ports:
+      - '16050:80'
+    volumes:
+      - ./ops/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+
 volumes:
   postgres-data:
+  caddy-data:

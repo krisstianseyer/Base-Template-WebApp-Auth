@@ -12,13 +12,10 @@ const dbUp = await isPostgresReachable();
 
 /**
  * When an account has no MFA enrolled, `requireStepUp` falls back to password
- * re-entry. That fallback verified the password bare — no attempt counter, no
- * lockout — while most step-up-gated routes carry no per-route rate limit and
- * so inherit only the loose global per-IP budget. An attacker holding a stolen
- * session cookie could therefore brute-force the account password, spreading
- * guesses across IPs, with the owner never notified; recovering the password is
- * what turns a stolen cookie into a durable takeover. The fallback now feeds
- * login's counters, and these tests hold that in place.
+ * re-entry. That path now feeds a dedicated step-up counter rather than login's,
+ * so a stolen session cookie can't lock the owner out of password login while
+ * still being unable to grind guesses for free. Five failures put step-up on a
+ * cooldown; these tests hold that in place.
  */
 describe.skipIf(!dbUp)('step-up password lockout (needs Postgres)', () => {
   let t: TestApp;
@@ -51,9 +48,10 @@ describe.skipIf(!dbUp)('step-up password lockout (needs Postgres)', () => {
     }
 
     // The real password must now be refused too — proving the failures were
-    // counted rather than merely rejected one at a time.
+    // counted rather than merely rejected one at a time. Step-up has its own
+    // lockout, so the refusal is 429 (not 403 like a wrong password).
     const locked = await t.app.inject(stepUp(u.cookie, u.password));
-    expect(locked.statusCode).toBe(403);
+    expect(locked.statusCode).toBe(429);
   });
 
   it('accepts the correct password when the account is not locked', async () => {

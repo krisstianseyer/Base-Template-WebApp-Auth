@@ -17,7 +17,7 @@ import { registerAdminManagementRoutes } from './management';
 export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
   const secret = app.config.SESSION_SECRET_ADMIN;
 
-  await app.register(rateLimitPlugin, { max: 120, timeWindow: 60_000 });
+  await app.register(rateLimitPlugin, { max: 120, timeWindow: 60_000, nameSpace: 'rl-admin' });
   await app.register(csrf, { expectedOrigin: app.config.ADMIN_URL });
   await app.register(turnstile);
   await app.register(sessionPlugin, { kind: 'admin', secret });

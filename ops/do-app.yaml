@@ -1,0 +1,210 @@
+# DigitalOcean App Platform template for Auth Template.
+#
+# Topology (see docs/deployment.md): one server component, two static sites, and
+# a global ingress that sends the API namespaces to the server while the static
+# sites keep serving their own SPA on their own host. That is what makes cookies,
+# CSRF Origin checks and the host-guard work without CORS.
+#
+# Secrets (`SECRET` entries) are intentionally value-less: set them from the DO
+# dashboard, or sync them from Doppler (Path B in the deployment doc).
+
+name: base-template-auth
+region: nyc
+
+# Anything that goes wrong with a deploy or a domain should page, not wait for
+# someone to notice a stale site.
+alerts:
+  - rule: DEPLOYMENT_FAILED
+  - rule: DEPLOYMENT_LIVE
+  - rule: DOMAIN_FAILED
+
+databases:
+  - name: db
+    engine: PG
+    version: '16'
+    production: true
+
+services:
+  - name: server
+    dockerfile_path: server/Dockerfile
+    source_dir: /
+    http_port: 16010
+    instance_count: 1
+    instance_size_slug: basic-xxs
+    health_check:
+      http_path: /health
+      initial_delay_seconds: 15
+      period_seconds: 10
+      timeout_seconds: 5
+      failure_threshold: 3
+    envs:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: '16010'
+      - key: APP_URL
+        value: https://app.example.com
+      - key: ADMIN_URL
+        value: https://admin.example.com
+      # Requests reach the server through DigitalOcean's ingress; trust its
+      # address so req.ip and the host check see the real client, not the proxy.
+      - key: TRUST_PROXY
+        value: 10.0.0.0/8
+      - key: DATABASE_URL
+        scope: RUN_AND_BUILD_TIME
+        value: ${db.DATABASE_URL}
+      - key: SESSION_SECRET_PUBLIC
+        scope: RUN_TIME
+        type: SECRET
+        value: ''
+      - key: SESSION_SECRET_ADMIN
+        scope: RUN_TIME
+        type: SECRET
+        value: ''
+      - key: TOTP_ENC_KEY
+        scope: RUN_TIME
+        type: SECRET
+        value: ''
+      - key: SMTP_HOST
+        scope: RUN_TIME
+        value: ''
+      - key: SMTP_PORT
+        scope: RUN_TIME
+        value: '587'
+      - key: SMTP_USER
+        scope: RUN_TIME
+        type: SECRET
+        value: ''
+      - key: SMTP_PASS
+        scope: RUN_TIME
+        type: SECRET
+        value: ''
+      - key: SMTP_SECURE
+        scope: RUN_TIME
+        value: 'true'
+      - key: EMAIL_FROM
+        scope: RUN_TIME
+        value: Auth Template <no-reply@example.com>
+      - key: STRIPE_SECRET_KEY
+        scope: RUN_TIME
+        type: SECRET
+        value: ''
+      - key: STRIPE_WEBHOOK_SECRET
+        scope: RUN_TIME
+        type: SECRET
+        value: ''
+      - key: STRIPE_PUBLISHABLE_KEY
+        scope: RUN_TIME
+        value: ''
+      - key: TURNSTILE_SITE_KEY
+        scope: RUN_TIME
+        value: ''
+      - key: TURNSTILE_SECRET_KEY
+        scope: RUN_TIME
+        type: SECRET
+        value: ''
+      - key: CF_ACCESS_ENABLED
+        scope: RUN_TIME
+        value: 'false'
+      - key: CF_ACCESS_TEAM_DOMAIN
+        scope: RUN_TIME
+        value: ''
+      - key: CF_ACCESS_AUD
+        scope: RUN_TIME
+        value: ''
+      - key: REDIS_URL
+        scope: RUN_TIME
+        type: SECRET
+        value: ''
+
+static_sites:
+  - name: client
+    source_dir: /
+    build_command: pnpm install --frozen-lockfile && pnpm --filter @auth-template/client build
+    output_dir: client/dist
+    # History-mode routing: unknown paths must return the SPA shell.
+    catchall_document: index.html
+    envs:
+      - key: VITE_TURNSTILE_SITE_KEY
+        scope: BUILD_TIME
+        value: ''
+  - name: admin
+    source_dir: /
+    build_command: pnpm install --frozen-lockfile && pnpm --filter @auth-template/admin-client build
+    output_dir: admin-client/dist
+    catchall_document: index.html
+
+jobs:
+  - name: migrate
+    kind: PRE_DEPLOY
+    dockerfile_path: server/Dockerfile
+    source_dir: /
+    run_command: node server/dist/db/migrate.js
+    envs:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        scope: RUN_AND_BUILD_TIME
+        value: ${db.DATABASE_URL}
+
+  # Nightly logical backup to Spaces. Runs at 05:00 UTC, after the 04:00
+  # retention job, so a restore reproduces a pruned database rather than letting
+  # pruned rows reappear from an older archive. REQUIRE_UPLOAD=1 turns a missing
+  # bucket into a failed job instead of a local-only archive that dies with the
+  # container. See docs/runbook.md for the restore drill and RPO/RTO.
+  - name: backup
+    kind: SCHEDULED
+    schedule:
+      cron: '0 5 * * *'
+      time_zone: UTC
+    dockerfile_path: ops/backup.Dockerfile
+    source_dir: /
+    instance_size_slug: basic-xxs
+    run_command: /usr/local/bin/base-template-backup
+    envs:
+      - key: DATABASE_URL
+        scope: RUN_AND_BUILD_TIME
+        value: ${db.DATABASE_URL}
+      - key: BACKUP_DIR
+        scope: RUN_TIME
+        value: /backups
+      - key: BACKUP_RETENTION_DAYS
+        scope: RUN_TIME
+        value: '30'
+      - key: REQUIRE_UPLOAD
+        scope: RUN_TIME
+        value: '1'
+      - key: SPACES_BUCKET
+        scope: RUN_TIME
+        value: base-template-backups
+      - key: SPACES_REGION
+        scope: RUN_TIME
+        value: nyc3
+      - key: SPACES_KEY
+        scope: RUN_TIME
+        type: SECRET
+        value: ''
+      - key: SPACES_SECRET
+        scope: RUN_TIME
+        type: SECRET
+        value: ''
+
+# Same-origin API routing. The static sites keep the root paths on their domains;
+# these rules send the API namespaces to the server component.
+ingress:
+  rules:
+    - match:
+        path:
+          prefix: /api
+      component:
+        name: server
+    - match:
+        path:
+          prefix: /r
+      component:
+        name: server
+    - match:
+        path:
+          prefix: /admin/api
+      component:
+        name: server

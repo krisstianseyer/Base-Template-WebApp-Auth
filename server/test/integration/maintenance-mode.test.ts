@@ -32,6 +32,25 @@ describe.skipIf(!dbUp)('maintenance mode (needs Postgres)', () => {
     await t.app.services.admin.setMaintenanceMode(SYSTEM_ACTOR, false);
   });
 
+  it('status stays readable while maintenance blocks other public routes', async () => {
+    const { cookie } = await registerVerifyLogin(t);
+    await t.app.services.admin.setMaintenanceMode(SYSTEM_ACTOR, true);
+
+    const status = await t.app.inject({ method: 'GET', url: '/api/status' });
+    expect(status.statusCode).toBe(200);
+    expect(status.json().maintenance).toBe(true);
+    expect(typeof status.json().message).toBe('string');
+
+    const blocked = await t.app.inject({
+      method: 'GET',
+      url: '/api/billing/subscription',
+      headers: { cookie },
+    });
+    expect(blocked.statusCode).toBe(503);
+
+    await t.app.services.admin.setMaintenanceMode(SYSTEM_ACTOR, false);
+  });
+
   it('blocks public routes and force-logs-out sessions when enabled', async () => {
     const { cookie } = await registerVerifyLogin(t);
 

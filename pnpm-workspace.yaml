@@ -42,6 +42,14 @@ blockExoticSubdeps: true
 # esbuild with GHSA-67mh-4wv8-2f99. Nothing here depends on the old behaviour.
 overrides:
   esbuild@<0.24.3: '>=0.24.3'
+  # Transitive advisories with no upstream release yet (or a patched release
+  # still inside minimumReleaseAge). Each pin stays in the vulnerable major.
+  fast-uri@>=3.0.0 <3.1.9: 3.1.9
+  fast-uri@>=4.0.0 <4.2.3: 4.2.3
+  nanoid@<3.3.18: 3.3.20
+  postcss@<=8.5.22: 8.5.33
+  qs@<6.16.1: 6.16.1
+  source-map-js@<1.2.2: 1.2.2
   # @types/node@22.x pins undici-types@6.21.0, which trustPolicy rejects: the 6.x
   # line published with signed provenance through 6.19.2, then shipped 6.19.3
   # through 6.21.0 without any, so installing it means accepting weaker trust

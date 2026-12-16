@@ -1,4 +1,4 @@
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, ne, sql } from 'drizzle-orm';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Database } from '../db/client';
 import type { AppConfig } from '../config';
@@ -14,7 +14,7 @@ import { generateToken, hashToken } from '../lib/crypto';
 import { hashPassword, verifyPassword, verifyDummy } from '../lib/password';
 import { isPasswordBreached } from '../lib/password-breach';
 import { LIFETIMES } from '../lib/durations';
-import { AppError, GENERIC_AUTH_ERROR, badRequest, conflict } from '../lib/errors';
+import { AppError, GENERIC_AUTH_ERROR, badRequest, conflict, isUniqueViolation } from '../lib/errors';
 import type { EmailService } from './email.service';
 import type { AuditService } from './audit.service';
 import type { SessionService } from './session.service';
@@ -118,9 +118,12 @@ export function createAuthService(deps: AuthDeps) {
             .returning({ id: userEmails.id });
           return { uid: u!.id, emailId: ue!.id };
         });
-      } catch {
-        // Unique violation (race on username) -> same generic failure.
-        throw genericFail();
+      } catch (err) {
+        // Unique violation on username (race) -> same generic failure. Anything
+        // else (e.g. the database being unreachable) must not masquerade as
+        // "those details are taken".
+        if (isUniqueViolation(err)) throw genericFail();
+        throw err;
       }
 
       await issueEmailVerification(created.emailId, emailNorm, input.username);
@@ -151,22 +154,68 @@ export function createAuthService(deps: AuthDeps) {
       if (!vt || vt.usedAt || vt.expiresAt.getTime() <= Date.now()) {
         throw badRequest('invalid_token', 'This verification link is invalid or has expired');
       }
-      const result = await db.transaction(async (tx) => {
-        // Atomic claim: only the request that flips usedAt from null wins, so two
-        // concurrent clicks can't both verify (and double-send the welcome email).
-        const claimed = await tx
-          .update(emailVerificationTokens)
-          .set({ usedAt: new Date() })
-          .where(and(eq(emailVerificationTokens.id, vt.id), sql`${emailVerificationTokens.usedAt} is null`))
-          .returning({ id: emailVerificationTokens.id });
-        if (!claimed.length) return null;
-        const [ue] = await tx
-          .update(userEmails)
-          .set({ isVerified: true, verifiedAt: new Date() })
-          .where(eq(userEmails.id, vt.userEmailId))
-          .returning({ userId: userEmails.userId, email: userEmails.email });
-        return ue!;
-      });
+
+      // Two accounts can hold the same *unverified* address (registration only
+      // rejects addresses already verified elsewhere). The partial unique index
+      // is the real guard; detect the collision up front so the second click gets
+      // a clear 409 instead of a 500 from the database.
+      const [owner] = await db
+        .select()
+        .from(userEmails)
+        .where(eq(userEmails.id, vt.userEmailId))
+        .limit(1);
+      if (owner) {
+        const [other] = await db
+          .select({ id: userEmails.id })
+          .from(userEmails)
+          .where(
+            and(
+              eq(userEmails.email, owner.email),
+              eq(userEmails.isVerified, true),
+              ne(userEmails.id, owner.id),
+            ),
+          )
+          .limit(1);
+        if (other) {
+          await db
+            .update(emailVerificationTokens)
+            .set({ usedAt: new Date() })
+            .where(eq(emailVerificationTokens.id, vt.id));
+          throw conflict(
+            'email_in_use',
+            'That address is already verified on another account. Remove it and add a different email.',
+          );
+        }
+      }
+
+      let result: { userId: string; email: string } | null;
+      try {
+        result = await db.transaction(async (tx) => {
+          // Atomic claim: only the request that flips usedAt from null wins, so two
+          // concurrent clicks can't both verify (and double-send the welcome email).
+          const claimed = await tx
+            .update(emailVerificationTokens)
+            .set({ usedAt: new Date() })
+            .where(and(eq(emailVerificationTokens.id, vt.id), sql`${emailVerificationTokens.usedAt} is null`))
+            .returning({ id: emailVerificationTokens.id });
+          if (!claimed.length) return null;
+          const [ue] = await tx
+            .update(userEmails)
+            .set({ isVerified: true, verifiedAt: new Date() })
+            .where(eq(userEmails.id, vt.userEmailId))
+            .returning({ userId: userEmails.userId, email: userEmails.email });
+          return ue!;
+        });
+      } catch (err) {
+        // Concurrent verification of the same address by another account.
+        if (isUniqueViolation(err)) {
+          throw conflict(
+            'email_in_use',
+            'That address is already verified on another account. Remove it and add a different email.',
+          );
+        }
+        throw err;
+      }
       if (!result) {
         throw badRequest('invalid_token', 'This verification link is invalid or has expired');
       }
@@ -220,15 +269,17 @@ export function createAuthService(deps: AuthDeps) {
       }
 
       if (!ok) {
-        const nextCount = user.failedLoginCount + 1;
-        const locked = nextCount >= threshold;
-        await db
+        // Single-statement increment: a read-modify-write let parallel attempts
+        // overwrite each other and dodge the lockout threshold.
+        const [after] = await db
           .update(users)
           .set({
-            failedLoginCount: locked ? 0 : nextCount,
-            lockedUntil: locked ? new Date(Date.now() + lockMinutes * 60_000) : user.lockedUntil,
+            failedLoginCount: sql`case when ${users.failedLoginCount} + 1 >= ${threshold} then 0 else ${users.failedLoginCount} + 1 end`,
+            lockedUntil: sql`case when ${users.failedLoginCount} + 1 >= ${threshold} then now() + make_interval(mins => ${lockMinutes}) else ${users.lockedUntil} end`,
           })
-          .where(eq(users.id, user.id));
+          .where(eq(users.id, user.id))
+          .returning({ lockedUntil: users.lockedUntil });
+        const locked = !!after?.lockedUntil && after.lockedUntil.getTime() > Date.now();
         await audit.record({
           actorUserId: user.id,
           actorType: 'user',
@@ -279,43 +330,70 @@ export function createAuthService(deps: AuthDeps) {
       password: string;
       ip?: string | null;
     }): Promise<boolean> {
-      const threshold = await settings.get('lockout_threshold');
-      const lockMinutes = await settings.get('lockout_duration_minutes');
-
       const [user] = await db.select().from(users).where(eq(users.id, input.userId)).limit(1);
       if (!user?.passwordHash) return false;
-      if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) return false;
 
       const ok = await verifyPassword(user.passwordHash, input.password);
-
       if (!ok) {
-        const nextCount = user.failedLoginCount + 1;
-        const locked = nextCount >= threshold;
-        await db
-          .update(users)
-          .set({
-            failedLoginCount: locked ? 0 : nextCount,
-            lockedUntil: locked ? new Date(Date.now() + lockMinutes * 60_000) : user.lockedUntil,
-          })
-          .where(eq(users.id, user.id));
-        await audit.record({
-          actorUserId: user.id,
-          actorType: 'user',
-          action: locked ? 'auth.lockout' : 'auth.step_up_password_failed',
-          targetType: 'user',
-          targetId: user.id,
-          ip: input.ip ?? null,
-        });
+        // Step-up failures use their own counter, so a stolen cookie can't lock
+        // the owner out of password login by deliberately failing re-auth.
+        await this.registerStepUpFailure(user.id, input.ip ?? null);
         return false;
       }
+      await this.clearStepUpFailures(user.id);
+      return true;
+    },
 
-      if (user.failedLoginCount > 0 || user.lockedUntil) {
+    /**
+     * Step-up attempt budget. Five wrong factors (or password re-entries) put
+     * re-auth on a cooldown; without it, a session holder could grind a 6-digit
+     * TOTP at the 10/min rate limit indefinitely.
+     */
+    async assertStepUpAllowed(userId: string): Promise<void> {
+      const [u] = await db
+        .select({ lockedUntil: users.stepUpLockedUntil })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1);
+      if (u?.lockedUntil && u.lockedUntil.getTime() > Date.now()) {
+        throw new AppError(429, 'step_up_locked', 'Too many verification attempts. Try again later.');
+      }
+    },
+
+    async registerStepUpFailure(userId: string, ip?: string | null): Promise<void> {
+      const threshold = await settings.get('lockout_threshold');
+      const lockMinutes = await settings.get('lockout_duration_minutes');
+      const [after] = await db
+        .update(users)
+        .set({
+          stepUpFailedCount: sql`case when ${users.stepUpFailedCount} + 1 >= ${threshold} then 0 else ${users.stepUpFailedCount} + 1 end`,
+          stepUpLockedUntil: sql`case when ${users.stepUpFailedCount} + 1 >= ${threshold} then now() + make_interval(mins => ${lockMinutes}) else ${users.stepUpLockedUntil} end`,
+        })
+        .where(eq(users.id, userId))
+        .returning({ lockedUntil: users.stepUpLockedUntil });
+      const locked = !!after?.lockedUntil && after.lockedUntil.getTime() > Date.now();
+      await audit.record({
+        actorUserId: userId,
+        actorType: 'user',
+        action: locked ? 'auth.step_up_lockout' : 'auth.step_up_failed',
+        targetType: 'user',
+        targetId: userId,
+        ip: ip ?? null,
+      });
+    },
+
+    async clearStepUpFailures(userId: string): Promise<void> {
+      const [u] = await db
+        .select({ count: users.stepUpFailedCount, lockedUntil: users.stepUpLockedUntil })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1);
+      if (u && (u.count > 0 || u.lockedUntil)) {
         await db
           .update(users)
-          .set({ failedLoginCount: 0, lockedUntil: null })
-          .where(eq(users.id, user.id));
+          .set({ stepUpFailedCount: 0, stepUpLockedUntil: null })
+          .where(eq(users.id, userId));
       }
-      return true;
     },
 
     /** Overridden with the real implementation once MFA service is wired. */
@@ -417,6 +495,21 @@ export function createAuthService(deps: AuthDeps) {
       }
       const passwordHash = await hashPassword(input.password);
       const claimed = await db.transaction(async (tx) => {
+        // The link was mailed to a specific address; if that address was removed
+        // or unverified since, the link must die with it. Checked inside the
+        // transaction so a concurrent email removal can't slip through.
+        const [sentTo] = await tx
+          .select({ id: userEmails.id })
+          .from(userEmails)
+          .where(
+            and(
+              eq(userEmails.id, row.sentToEmailId),
+              eq(userEmails.userId, row.userId),
+              eq(userEmails.isVerified, true),
+            ),
+          )
+          .limit(1);
+        if (!sentTo) throw badRequest('invalid_token', 'This reset link is invalid or has expired');
         // Atomic claim so a concurrent replay of the same token can't run the reset
         // (and its side effects) twice.
         const c = await tx
@@ -430,7 +523,19 @@ export function createAuthService(deps: AuthDeps) {
           .update(passwordResetTokens)
           .set({ usedAt: new Date() })
           .where(and(eq(passwordResetTokens.userId, row.userId), sql`${passwordResetTokens.usedAt} is null`));
-        await tx.update(users).set({ passwordHash, mustChangePassword: false }).where(eq(users.id, row.userId));
+        await tx.update(users)
+          .set({
+            passwordHash,
+            mustChangePassword: false,
+            // A reset is the documented way out of a lockout; leaving the
+            // counters behind meant the user reset the password and still could
+            // not sign in.
+            failedLoginCount: 0,
+            lockedUntil: null,
+            stepUpFailedCount: 0,
+            stepUpLockedUntil: null,
+          })
+          .where(eq(users.id, row.userId));
         return true;
       });
       if (!claimed) return; // token consumed concurrently; the winning request finished the reset
@@ -458,6 +563,58 @@ export function createAuthService(deps: AuthDeps) {
 
     async logoutEverywhere(userId: string, exceptSessionId?: string): Promise<number> {
       return session.revokeAll(userId, { exceptId: exceptSessionId });
+    },
+
+    /**
+     * Re-sends the verification link for the account's unverified address.
+     * Without this a user whose first email was lost (or whose address was
+     * mistyped) had no path forward: login was allowed but checkout was blocked
+     * forever.
+     */
+    async resendVerification(userId: string): Promise<void> {
+      const rows = await db
+        .select()
+        .from(userEmails)
+        .where(eq(userEmails.userId, userId))
+        .orderBy(userEmails.createdAt);
+      const target = rows.find((e) => e.isPrimary && !e.isVerified) ?? rows.find((e) => !e.isVerified);
+      if (!target) throw badRequest('already_verified', 'This account has no unverified email address');
+
+      // One resend per minute per address: the mail itself is the thing an
+      // attacker would otherwise use to flood an inbox.
+      const [latest] = await db
+        .select({ createdAt: emailVerificationTokens.createdAt })
+        .from(emailVerificationTokens)
+        .where(eq(emailVerificationTokens.userEmailId, target.id))
+        .orderBy(desc(emailVerificationTokens.createdAt))
+        .limit(1);
+      if (latest && latest.createdAt.getTime() + 60_000 > Date.now()) {
+        throw new AppError(429, 'rate_limited', 'Please wait a minute before requesting another email');
+      }
+
+      await db
+        .update(emailVerificationTokens)
+        .set({ usedAt: new Date() })
+        .where(
+          and(
+            eq(emailVerificationTokens.userEmailId, target.id),
+            sql`${emailVerificationTokens.usedAt} is null`,
+          ),
+        );
+
+      const [u] = await db
+        .select({ username: users.username })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1);
+      await this.issueEmailVerification(target.id, target.email, u?.username ?? 'there');
+      await audit.record({
+        actorUserId: userId,
+        actorType: 'user',
+        action: 'email.verification_resent',
+        targetType: 'user_email',
+        targetId: target.id,
+      });
     },
   };
 }

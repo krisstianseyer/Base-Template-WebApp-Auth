@@ -50,7 +50,21 @@ export interface PlanSummary {
   code: PlanCode;
   name: string;
   priceId: string | null;
+  /** Monthly price in cents; null for the free tier. */
+  priceCents: number | null;
   features: Record<string, unknown>;
+}
+
+export interface CreditLedgerEntry {
+  id: string;
+  amountCents: number;
+  currency: string;
+  type: string;
+  status: 'pending' | 'payable' | 'paid' | 'voided';
+  holdUntil: string | null;
+  expiresAt: string | null;
+  reason: string | null;
+  createdAt: string;
 }
 
 export interface SubscriptionSummary {
@@ -59,6 +73,7 @@ export interface SubscriptionSummary {
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
   compedUntil: string | null;
+  source?: 'stripe' | 'admin_comp' | 'credit_comp' | 'perk';
 }
 
 export interface CreditBalance {
@@ -68,16 +83,63 @@ export interface CreditBalance {
   currency: string;
 }
 
+export interface ReferralProgram {
+  creditAmountCents: number;
+  holdDays: number;
+  creditExpiryDays: number | null;
+  perUserCap: number | null;
+  globalCap: number | null;
+  stackingAllowed: boolean;
+  refereeRewardCents: number;
+  perkDaysPerCredit: number;
+  perkPlanCode: PlanCode;
+  currency: string;
+}
+
+export interface ReferralAttributionSummary {
+  id: string;
+  referrerUserId: string;
+  referredUserId: string;
+  status: 'pending' | 'qualified' | 'credited' | 'voided';
+  signedUpAt: string | null;
+  createdAt: string;
+}
+
 export interface ReferralSummary {
   code: string | null;
   shareUrl: string | null;
-  balance: CreditBalance;
-  referrals: {
-    id: string;
-    status: string;
-    signedUpAt: string | null;
-    creditedCents: number | null;
-  }[];
+  attributions: ReferralAttributionSummary[];
+  program?: ReferralProgram;
+  perk?: { daysPerCredit: number; planCode: PlanCode };
+}
+
+/** Uniform envelope for every paged admin list endpoint. */
+export interface Page<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface AdminUserRow {
+  id: string;
+  username: string;
+  email: string | null;
+  role: Role;
+  status: UserStatus;
+  createdAt: string;
+}
+
+export interface AdminBroadcast {
+  id: string;
+  subject: string;
+  status: 'scheduled' | 'sending' | 'sent' | 'cancelled' | 'failed';
+  sendAt: string;
+  createdAt: string;
+  sentAt: string | null;
+  cancelledAt: string | null;
+  recipientCount: number | null;
+  createdByUsername: string | null;
 }
 
 export interface ApiError {

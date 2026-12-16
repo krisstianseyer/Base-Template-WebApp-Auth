@@ -11,6 +11,12 @@ export const SETTING_DEFAULTS = {
   active_user_days: 30,
   password_reset_per_hour: 3,
   maintenance_mode: false,
+  maintenance_message: 'Auth Template is offline for scheduled maintenance. Back shortly.',
+  // Retention windows (days). Sessions/revoked sessions, expired single-use
+  // tokens, and Stripe webhook payloads are pruned daily; audit_log is kept.
+  session_retention_days: 30,
+  token_retention_days: 7,
+  webhook_retention_days: 90,
 } as const;
 
 export type SettingKey = keyof typeof SETTING_DEFAULTS;

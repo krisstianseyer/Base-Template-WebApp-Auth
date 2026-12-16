@@ -2,13 +2,16 @@
 
 The admin control plane runs in the **same Fastify process** as the public API
 but is isolated by host, cookie namespace, network gate, and RBAC. Two Vite SPAs
-(`client/`, `admin-client/`) deploy to their respective hostnames.
+(`client/`, `admin-client/`) deploy to their respective hostnames, with the API
+paths proxied on each host so everything stays same-origin.
 
 ## Layers
 
 1. **Host guard** (`plugins/host-guard.ts`): the `/admin/api` route tree only
    resolves when `Host == ADMIN_URL` host; the public `/api` tree rejects the
-   admin host. Enforced in production; relaxed in dev/test for localhost.
+   admin host. Whole path segments are matched (`/admin` or `/admin/…`) so a path
+   like `/administrator` can't be classified as admin. Enforced in production;
+   relaxed in dev/test for localhost.
 2. **Separate session namespace** (`plugins/session.ts`, registered per tree):
    - Cookie name: `__Host-admin_session` vs `__Host-session` (dev:
      `admin_session` / `session`).
@@ -21,15 +24,20 @@ but is isolated by host, cookie namespace, network gate, and RBAC. Two Vite SPAs
 3. **Forced MFA + password gate** (`plugins/admin-guard.ts`): `requireAdmin`
    refuses until the admin has cleared the bootstrap password change AND enrolled
    a strong factor (TOTP or WebAuthn — email OTP is never an admin factor).
+   `requireAdminEnroll` looks at *strong* factors only, so a promoted user whose
+   only factor is email OTP can still reach enrolment instead of deadlocking.
 4. **Step-up on mutations** (`plugins/admin-guard.ts`): reads are open for the
    session's lifetime, but any non-GET admin request needs a factor proven in the
    last 15 minutes. `POST /admin/api/auth/step-up` (TOTP, recovery code, or
-   WebAuthn via `/auth/step-up/webauthn/challenge`) refreshes the window; a
-   stale one returns `403 mfa_stale`. A stolen admin cookie is therefore
-   read-only. CLI actions are unaffected — they have no session. The public
-   namespace has the equivalent pair at `POST /api/account/step-up`.
-5. **Stricter limits & CSP**: admin scope gets tighter rate limits and (in
-   deployment) a stricter per-host CSP. Admin expiries: 30 min idle / 12 h absolute.
+   WebAuthn via `/auth/step-up/webauthn/challenge`) refreshes the window; a stale
+   one returns `403 mfa_stale`. Five failed attempts lock step-up for 15 minutes
+   (`429 step_up_locked`) using the dedicated `users.step_up_*` counters. A stolen
+   admin cookie is therefore read-only. CLI actions are unaffected — they have no
+   session. The public namespace has the equivalent pair at `POST
+   /api/account/step-up`.
+5. **Stricter limits & CSP**: admin scope gets tighter rate limits, its own Redis
+   key prefix, and (deployment) a stricter per-host CSP. Admin expiries: 30 min
+   idle / 12 h absolute.
 6. **Network gate** in front of `admin.<domain>`.
 
 ## Cloudflare Access setup (recommended)
@@ -43,9 +51,7 @@ but is isolated by host, cookie namespace, network gate, and RBAC. Two Vite SPAs
    `acme.cloudflareaccess.com`) and `CF_ACCESS_AUD` (the application's audience
    tag). The app fetches the team's JWKS and rejects any admin-host request
    whose assertion is missing, unsigned, signed by another key, issued for a
-   different application, or expired. Presence of the header alone proves
-   nothing — anyone reaching the origin directly can set it — so the signature
-   check is what makes this a gate. RBAC remains the primary wall.
+   different application, or expired.
 
 ### Minimum alternative
 
@@ -55,7 +61,7 @@ egress IPs. Weaker than Access (no per-identity audit) but acceptable as a floor
 ## Bootstrapping the first admin
 
 ```
-pnpm cli bootstrap-admin
+node server/dist/cli/index.js bootstrap-admin   # or: pnpm cli bootstrap-admin
 ```
 
 Refuses if any admin exists. Reads `ADMIN_USERNAME` / `ADMIN_EMAIL`, prints a
@@ -68,8 +74,13 @@ before any admin route resolves.
 
 Every state-mutating admin action has a `pnpm cli <command>` that calls the exact
 same `admin.service` function as its web route, with `--as <admin-username>`
-(validated as an existing enabled admin, recorded with `actor_type = cli`).
-Parity is enforced by `test/integration/admin-parity.test.ts`.
+(validated as an existing enabled admin). Parity is enforced by
+`test/integration/admin-parity.test.ts`.
+
+> Note: actions performed **through the CLI** are audit-logged by
+> `admin.service` with `actor_type = 'admin'` (the same row shape as the web
+> route); only `bootstrap-admin` writes `actor_type = 'cli'`. If you need to
+> distinguish the origin, add it to the action metadata rather than the type.
 
 ## Database boundary
 

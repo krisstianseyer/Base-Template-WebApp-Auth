@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import rateLimit from '@fastify/rate-limit';
 import { DAY } from '../lib/durations';
+import { getRateLimitRedis } from '../lib/rate-limit-store';
 
 /**
  * Public referral capture: `/r/<code>` sets a 30-day attribution cookie and
@@ -23,6 +24,11 @@ export async function registerReferralCapture(app: FastifyInstance): Promise<voi
     max: 60,
     timeWindow: 60_000,
     keyGenerator: (req) => req.ip,
+    // Same store as the rest: this unauthenticated route was previously the one
+    // limiter that stayed instance-local even when REDIS_URL was set.
+    nameSpace: 'rl-referral',
+    redis: getRateLimitRedis(app.config.REDIS_URL, app.log),
+    skipOnError: true,
   });
 
   app.get<{ Params: { code: string } }>('/r/:code', async (req, reply) => {
@@ -36,6 +42,6 @@ export async function registerReferralCapture(app: FastifyInstance): Promise<voi
       path: '/',
       maxAge: Math.floor((30 * DAY) / 1000),
     });
-    return reply.redirect(`${app.config.APP_URL}/register`);
+    return reply.redirect(`${app.config.APP_URL}/signup`);
   });
 }

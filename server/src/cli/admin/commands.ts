@@ -222,13 +222,30 @@ export const CLI_COMMANDS: CliCommand[] = [
     call: (s, actor, [enabled]) => s.admin.setMaintenanceMode(actor, enabled === 'true'),
   },
   {
-    name: 'broadcast:send',
-    method: 'broadcastEmail',
-    summary: 'Send an email to every active user with a verified primary email',
+    name: 'broadcast:schedule',
+    method: 'scheduleBroadcast',
+    summary: 'Schedule an email broadcast to every active user with a verified primary email',
     args: [
       { name: 'subject', required: true },
       { name: 'bodyText', required: true },
+      { name: 'sendAt', required: true },
     ],
-    call: (s, actor, [subject, bodyText]) => s.admin.broadcastEmail(actor, subject!, bodyText!),
+    call: (s, actor, [subject, bodyText, sendAt]) =>
+      s.admin.scheduleBroadcast(actor, { subject: subject!, bodyText: bodyText!, sendAt: sendAt! }),
+  },
+  {
+    name: 'broadcast:list',
+    method: 'listBroadcasts',
+    summary: 'List scheduled/sent broadcasts, newest first',
+    args: [],
+    options: [{ flag: '--limit <n>', description: 'Max rows (default 50)' }],
+    call: (s, _actor, _args, opts) => s.admin.listBroadcasts(opts.limit ? n(opts.limit, 'limit') : 50),
+  },
+  {
+    name: 'broadcast:cancel',
+    method: 'cancelBroadcast',
+    summary: 'Cancel a scheduled broadcast that has not started sending',
+    args: [{ name: 'broadcastId', required: true }],
+    call: (s, actor, [broadcastId]) => s.admin.cancelBroadcast(actor, broadcastId!),
   },
 ];

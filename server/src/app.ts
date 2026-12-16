@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
 import sensible from '@fastify/sensible';
 import helmet from '@fastify/helmet';
@@ -30,11 +30,6 @@ declare module 'fastify' {
   }
 }
 
-// ponytail: Fastify 5.12 types dropped numeric trustProxy; trust the first n hops instead.
-function trustHops(n: number) {
-  return (_addr: string, hop: number) => hop < n;
-}
-
 export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> {
   const { config, db } = opts;
   const app = Fastify({
@@ -48,8 +43,12 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
               censor: '[redacted]',
             },
           },
-    trustProxy: typeof config.trustProxy === 'number' ? trustHops(config.trustProxy) : config.trustProxy,
-    disableRequestLogging: config.NODE_ENV === 'test',
+    trustProxy: config.trustProxy,
+    // Fastify 5 deprecated the top-level flag; the controller replacement keeps
+    // test runs quiet without touching request handling.
+    ...(config.NODE_ENV === 'test'
+      ? { logController: new LogController({ disableRequestLogging: true }) }
+      : {}),
     genReqId: () => crypto.randomUUID(),
     bodyLimit: 65536,
   });
@@ -96,6 +95,15 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
         .code(429)
         .send({ error: 'rate_limited', message: 'Too many requests', requestId: req.id });
     }
+    // Fastify's own 4xx (malformed JSON, empty body, entity too large, …) carry
+    // a statusCode; turning them into 500s hid a client mistake and tripped
+    // error tracking for something that isn't an incident.
+    const status = (error as { statusCode?: number }).statusCode;
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      return reply
+        .code(status)
+        .send({ error: 'bad_request', message: (error as Error).message, requestId: req.id });
+    }
     req.log.error({ err: error }, 'unhandled error');
     return reply
       .code(500)
@@ -107,7 +115,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
   // own encapsulated one — otherwise /health is a free DB query per request and
   // the webhook is free signature work for anyone who can reach the origin.
   await app.register(async (root) => {
-    await root.register(rateLimitPlugin, { max: 120, timeWindow: 60_000 });
+    await root.register(rateLimitPlugin, { max: 120, timeWindow: 60_000, nameSpace: 'rl-root' });
 
     root.get('/health', async (_req, reply) => {
       let dbUp = true;

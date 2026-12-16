@@ -32,7 +32,7 @@ const configSchema = z.object({
     }),
 
   SMTP_HOST: z.string().min(1),
-  SMTP_PORT: z.coerce.number().int().positive().default(1025),
+  SMTP_PORT: z.coerce.number().int().positive().default(61429),
   SMTP_USER: z.string().optional().default(''),
   SMTP_PASS: z.string().optional().default(''),
   SMTP_SECURE: booleanish.default(false),
@@ -58,9 +58,10 @@ const configSchema = z.object({
   // rate limiting) and the Host check can be spoofed via forged headers.
   //   'false' (default) -> trust nothing; req.ip is the socket peer. Correct when
   //                        the app is exposed directly with no proxy in front.
-  //   a number (e.g. '1') -> trust exactly that many hops. Use behind one LB/CDN.
   //   a comma list of IPs/CIDRs -> trust only those upstream addresses.
   //   'true' -> trust any upstream (spoofable; only for trusted private networks).
+  // Hop counts are rejected: Fastify fails closed on them, because a hop count
+  // cannot validate the immediate peer and lets a direct client spoof headers.
   TRUST_PROXY: z.string().optional().default('false'),
 
   SENTRY_DSN: z.string().optional().default(''),
@@ -115,15 +116,19 @@ export type AppConfig = z.infer<typeof configSchema> & {
   adminOrigin: URL;
   isProduction: boolean;
   currency: string;
-  trustProxy: boolean | number | string[];
+  trustProxy: boolean | string[];
 };
 
 /** Parse TRUST_PROXY into the shape Fastify's `trustProxy` option accepts. */
-function parseTrustProxy(v: string): boolean | number | string[] {
+function parseTrustProxy(v: string): boolean | string[] {
   const t = v.trim();
   if (t === '' || t.toLowerCase() === 'false') return false;
   if (t.toLowerCase() === 'true') return true;
-  if (/^\d+$/.test(t)) return Number(t);
+  if (/^\d+$/.test(t)) {
+    throw new Error(
+      'TRUST_PROXY hop counts are not supported: Fastify fails closed on them. Use your proxy IPs/CIDRs instead.',
+    );
+  }
   return t.split(',').map((s) => s.trim()).filter(Boolean);
 }
 

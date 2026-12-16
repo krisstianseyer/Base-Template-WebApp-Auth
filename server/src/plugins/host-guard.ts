@@ -1,6 +1,5 @@
 import fp from 'fastify-plugin';
 import type { FastifyInstance } from 'fastify';
-import { getConfig } from '../config';
 import { verifyCfAccessJwt } from '../lib/cf-access';
 
 /**
@@ -11,18 +10,24 @@ import { verifyCfAccessJwt } from '../lib/cf-access';
  * admin and vice versa.
  */
 export const hostGuard = fp(async function hostGuard(app: FastifyInstance) {
-  const config = getConfig();
+  // app.config, not getConfig(): the app instance is the single source of truth
+  // for the config it was built with, so a test (or an embedded build) that
+  // passes a different config cannot end up with a guard keyed to process.env.
+  const config = app.config;
   const adminHost = config.adminOrigin.host;
   const publicHost = config.appOrigin.host;
 
   app.addHook('onRequest', async (req, reply) => {
-    const url = req.url;
+    const url = req.url.split('?', 1)[0]!;
     // `req.host` honours the server's `trustProxy` setting: it only reads
     // X-Forwarded-Host when an upstream we actually trust set it, and falls back
     // to the Host header otherwise. Reading the header directly would let anyone
     // who can reach the origin pick their own namespace.
     const host = req.host;
-    const isAdminRoute = url.startsWith('/admin');
+    // Match whole path segments: a prefix test also classified `/administrator`
+    // as an admin route, which is a fragile way to express a security boundary.
+    const isAdminRoute = url === '/admin' || url.startsWith('/admin/');
+    const isPublicRoute = url === '/api' || url.startsWith('/api/');
 
     // In development, hosts are localhost:PORT for the API; skip strict matching
     // unless explicitly the same-origin proxy setup. Enforce in production.
@@ -31,7 +36,7 @@ export const hostGuard = fp(async function hostGuard(app: FastifyInstance) {
     if (isAdminRoute && host !== adminHost) {
       return reply.code(404).send({ error: 'not_found', message: 'Not found' });
     }
-    if (!isAdminRoute && url.startsWith('/api') && host !== publicHost) {
+    if (!isAdminRoute && isPublicRoute && host !== publicHost) {
       return reply.code(404).send({ error: 'not_found', message: 'Not found' });
     }
 

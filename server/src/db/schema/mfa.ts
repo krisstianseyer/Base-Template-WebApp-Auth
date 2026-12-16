@@ -67,7 +67,10 @@ export const emailOtpCodes = pgTable(
     lastSentAt: tstz('last_sent_at').notNull().defaultNow(),
     createdAt: createdAt(),
   },
-  (t) => [index('email_otp_user_purpose_idx').on(t.userId, t.purpose)]
+  (t) => [
+    index('email_otp_user_purpose_idx').on(t.userId, t.purpose),
+    index('email_otp_expires_idx').on(t.expiresAt),
+  ]
 );
 
 export const recoveryCodes = pgTable(
