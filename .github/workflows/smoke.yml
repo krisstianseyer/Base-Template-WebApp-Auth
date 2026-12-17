@@ -36,6 +36,9 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
+          # No pnpm is installed in this job; disable setup-node v5's automatic
+          # packageManager caching, which shells out to `pnpm store path`.
+          package-manager-cache: false
       - name: Note when unconfigured
         if: env.SMOKE_APP_URL == ''
         run: echo "::notice::SMOKE_APP_URL / SMOKE_ADMIN_URL secrets are not set; nothing to check."
