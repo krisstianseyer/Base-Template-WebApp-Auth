@@ -413,7 +413,8 @@ export async function registerAdminManagementRoutes(app: FastifyInstance): Promi
     const auth = await app.requireAdmin(req);
     const body = parse(broadcastSchema, req.body);
     const result = await admin().scheduleBroadcast(auth.user.id, body);
-    return reply.send(result);
+    // Explicit JSON so this object is never treated as an HTML response.
+    return reply.type('application/json').send(result);
   });
   app.get('/broadcasts', async (req, reply) => {
     await app.requireAdmin(req);

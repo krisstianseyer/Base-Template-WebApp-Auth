@@ -12,7 +12,7 @@
     >
       <div class="bg-panel px-5 py-4">
         <dt class="font-mono text-xs tracking-widest text-text-muted uppercase">Version</dt>
-        <dd class="mt-1 font-mono text-lg text-text">1.0.0</dd>
+        <dd class="mt-1 font-mono text-lg text-text">1.0.1</dd>
       </div>
       <div class="bg-panel px-5 py-4">
         <dt class="font-mono text-xs tracking-widest text-text-muted uppercase">License</dt>
